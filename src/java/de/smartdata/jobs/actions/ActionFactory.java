@@ -1,8 +1,12 @@
 package de.smartdata.jobs.actions;
 
+import jakarta.json.Json;
+import jakarta.json.JsonArray;
+import jakarta.json.JsonArrayBuilder;
 import org.reflections.Reflections;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
@@ -48,6 +52,27 @@ public class ActionFactory {
     }
 
     public static Set<String> getAvailableActions() {
-        return registry.keySet();
+        return Set.copyOf(registry.keySet());
+    }
+
+    public static String canonicalName(String name) {
+        return registry.get(name) == PythonAction.class ? PythonAction.NAME : name;
+    }
+
+    public static JsonArray descriptions() {
+        List<String> names = registry.keySet().stream()
+                .map(ActionFactory::canonicalName)
+                .distinct()
+                .sorted()
+                .toList();
+
+        JsonArrayBuilder actions = Json.createArrayBuilder();
+        for (String name : names) {
+            Action action = create(name);
+            actions.add(Json.createObjectBuilder()
+                    .add("name", name)
+                    .add("params", action.getParamsDescription()));
+        }
+        return actions.build();
     }
 }
