@@ -18,10 +18,10 @@
                     "fromName": "datajobs_pipelines"
                 },
                 {
-                    "name": "datajobs_chain",
+                    "name": "datajobs_edges",
                     "type": "rest",
                     "method": "defs",
-                    "fromName": "datajobs_chain"
+                    "fromName": "datajobs_edges"
                 },
                 {
                     "name": "datajobs_params",
@@ -324,11 +324,11 @@
                     }
                 },
                 {
-                    "name": "datajobs_chain",
-                    "fromName": "datajobs_chain",
+                    "name": "datajobs_edges",
+                    "fromName": "datajobs_edges",
                     "method": "cdefs",
                     "body": {
-                        "name": "datajobs_chain",
+                        "name": "datajobs_edges",
                         "attributes": [
                             {
                                 "isIdentity": true,
@@ -341,7 +341,7 @@
                                 "isNullable": false,
                                 "name": "pre_job_id",
                                 "type": "int8",
-                                "refName": "datajobs_chain_datajobs_fk_pre_job",
+                                "refName": "datajobs_edges_datajobs_fk_pre_job",
                                 "refAttribute": "id",
                                 "refCollection": "datajobs",
                                 "refStorage": "smartmonitoring",
@@ -352,7 +352,7 @@
                                 "isNullable": false,
                                 "name": "post_job_id",
                                 "type": "int8",
-                                "refName": "datajobs_chain_datajobs_fk_post_job",
+                                "refName": "datajobs_edges_datajobs_fk_post_job",
                                 "refAttribute": "id",
                                 "refCollection": "datajobs",
                                 "refStorage": "smartmonitoring",
@@ -412,7 +412,7 @@
                             {
                                 "name": "chainid",
                                 "type": "int8",
-                                "refName": "datajobs_chain_datajobs_pipelines_fk",
+                                "refName": "datajobs_edges_datajobs_pipelines_fk",
                                 "refAttribute": "id",
                                 "refCollection": "datajobs_pipelines",
                                 "refStorage": "smartmonitoring",
@@ -805,8 +805,8 @@
                     ]
                 },
                 {
-                    "name": "datajobs_chain",
-                    "fromName": "datajobs_chain",
+                    "name": "datajobs_edges",
+                    "fromName": "datajobs_edges",
                     "method": "create",
                     "body": [
                         {

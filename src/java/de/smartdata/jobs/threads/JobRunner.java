@@ -515,7 +515,7 @@ public class JobRunner {
      *
      * @param parentrun Run record of the triggering run; null = unknown (old
      * callers)
-     * @param chainEdge The datajobs_chain row of the triggered edge; may be
+     * @param chainEdge The datajobs_edges row of the triggered edge; may be
      * null (old callers), then chain settings default
      */
     private JsonArrayBuilder startJobChain(String smartdataurl, String collection, String storage, JsonObject jobinfo, RunRecord parentrun) throws JobRunnerException {
@@ -539,7 +539,7 @@ public class JobRunner {
         try {
             JsonObjectBuilder result = Json.createObjectBuilder();
             // Jobs array from database
-            JsonArray chainedjobs = acc.fetchData(storage, collection + "_chain", null, "pre_job_id,eq," + pre_job_id, null, null, null, null, null, result);
+            JsonArray chainedjobs = acc.fetchData(storage, collection + "_edges", null, "pre_job_id,eq," + pre_job_id, null, null, null, null, null, result);
             for (int i = 0; i < chainedjobs.size(); i++) {
                 JsonObject jobparam = chainedjobs.getJsonObject(i);
                 Long post_job_id = jobparam.getJsonNumber("post_job_id").longValue();
@@ -1080,7 +1080,7 @@ public class JobRunner {
             throws SmartDataAccessorException {
         JsonArray jobs = acc.fetchData(storage, collection, null, "id,eq," + id,
                 null, null, null, null, null, Json.createObjectBuilder());
-        JsonArray edges = acc.fetchData(storage, collection + "_chain", null, "pre_job_id,eq," + id,
+        JsonArray edges = acc.fetchData(storage, collection + "_edges", null, "pre_job_id,eq," + id,
                 null, null, null, null, null, Json.createObjectBuilder());
         Map<Long, JsonObject> outgoing = new HashMap<>();
         for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
@@ -1330,7 +1330,7 @@ public class JobRunner {
 
     /** Creates a pipeline for each linear group of edges without one; branched or shared edges need one by hand. */
     private void assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
-        JsonArray edges = acc.fetchData(storage, collection + "_chain", null, null, null, null, null, null, null, Json.createObjectBuilder());
+        JsonArray edges = acc.fetchData(storage, collection + "_edges", null, null, null, null, null, null, null, Json.createObjectBuilder());
         // Ids are set here: preset pipelines are inserted with fixed ids and do not advance the sequence.
         long next = 1;
         for (JsonObject pipeline : acc.fetchData(storage, collection + "_pipelines", null, null, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
@@ -1373,7 +1373,7 @@ public class JobRunner {
             acc.saveData(storage, collection + "_pipelines", Json.createObjectBuilder().add("id", next)
                     .add("name", "Pipeline from job " + startjob).add("startjob_id", startjob).build(), Json.createObjectBuilder());
             for (JsonObject edge : chain) {
-                acc.updateData(collection + "_chain", storage, Json.createObjectBuilder()
+                acc.updateData(collection + "_edges", storage, Json.createObjectBuilder()
                         .add("id", edge.get("id")).add("chainid", next).build());
             }
             next++;
