@@ -20,6 +20,7 @@ public class RunRecord {
 
     private final ChainRun chainRun;
     private final UUID runid;
+    private final long jobid;
     private UUID parentrunid;
     private int step = 0;
     private String runstate;
@@ -33,9 +34,10 @@ public class RunRecord {
     private long durationms = -1;
     private UUID inputfromrunid;
 
-    RunRecord(ChainRun chainRun, UUID runid) {
+    RunRecord(ChainRun chainRun, UUID runid, long jobid) {
         this.chainRun = chainRun;
         this.runid = runid;
+        this.jobid = jobid;
     }
 
     public ChainRun getChainRun() {
@@ -44,6 +46,10 @@ public class RunRecord {
 
     public UUID getRunid() {
         return runid;
+    }
+
+    public long getJobid() {
+        return jobid;
     }
 
     public UUID getChainrunid() {
@@ -163,7 +169,7 @@ public class RunRecord {
 
     /** A new run with the same lineage and input. */
     public RunRecord nextRun() {
-        RunRecord next = chainRun.add(UUID.randomUUID());
+        RunRecord next = chainRun.add(UUID.randomUUID(), jobid);
         next.parentrunid = parentrunid;
         next.step = step;
         next.attempt = attempt;

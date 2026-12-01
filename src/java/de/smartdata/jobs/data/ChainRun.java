@@ -32,21 +32,21 @@ public class ChainRun {
         return runs;
     }
 
-    /** Opens the first run; its runid is the chainrunid. */
-    public RunRecord newRootRun() {
-        return add(chainrunid);
+    /** Opens the first run of the job; its runid is the chainrunid. */
+    public RunRecord newRootRun(long jobid) {
+        return add(chainrunid, jobid);
     }
 
-    /** Opens a run triggered by parent. */
-    public RunRecord newRun(RunRecord parent) {
-        RunRecord run = add(UUID.randomUUID());
+    /** Opens a run of the job triggered by parent. */
+    public RunRecord newRun(RunRecord parent, long jobid) {
+        RunRecord run = add(UUID.randomUUID(), jobid);
         run.setParentrunid(parent.getRunid());
         run.setStep(parent.getStep() + 1);
         return run;
     }
 
-    RunRecord add(UUID runid) {
-        RunRecord run = new RunRecord(this, runid);
+    RunRecord add(UUID runid, long jobid) {
+        RunRecord run = new RunRecord(this, runid, jobid);
         runs.add(run);
         return run;
     }

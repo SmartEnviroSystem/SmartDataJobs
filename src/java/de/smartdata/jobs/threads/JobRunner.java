@@ -78,7 +78,7 @@ public class JobRunner {
         Future<?> future;
         volatile boolean running;
         volatile boolean stopped;
-        volatile UUID chainrunid;
+        volatile RunRecord current;
 
         Schedule(boolean repeating) {
             this.repeating = repeating;
@@ -249,7 +249,7 @@ public class JobRunner {
 
         // Open run record when not called from a chain
         if (run == null) {
-            run = new ChainRun(null).newRootRun();
+            run = new ChainRun(null).newRootRun(jobid);
         }
         final RunRecord runRecord = run;
 
@@ -403,7 +403,7 @@ public class JobRunner {
                 throw new IllegalStateException("The start job >" + startjob + "< of pipeline >" + chainid + "< is inactive.");
             }
             ChainRun chainRun = new ChainRun(chainid);
-            JsonArray jobs = this.start(smartdataurl, collection, storage, startjob, null, chainRun.newRootRun());
+            JsonArray jobs = this.start(smartdataurl, collection, storage, startjob, null, chainRun.newRootRun(startjob));
             return Json.createObjectBuilder().add("pipeline", chainid)
                     .add("chainrunid", chainRun.getChainrunid().toString()).add("jobs", jobs).build();
         } catch (SmartDataAccessorException ex) {
@@ -732,7 +732,7 @@ public class JobRunner {
                 return;
             }
 
-            RunRecord successorRun = parentrun.getChainRun().newRun(parentrun);
+            RunRecord successorRun = parentrun.getChainRun().newRun(parentrun, post_job_id);
             successorRun.setAttempt(this.countAttempts(smartdataurl, collection, storage, post_job_id, parentrun.getChainrunid()) + 1);
 
             JsonObject preJobInfo = jobinfo;
@@ -913,7 +913,7 @@ public class JobRunner {
             JsonObject stoplog = Json.createObjectBuilder()
                     .add("state", "stopped")
                     .add("statemsg", "Job execution was stopped.").build();
-            RunRecord stoplogRun = run != null ? run : new ChainRun(null).newRootRun();
+            RunRecord stoplogRun = run != null ? run : new ChainRun(null).newRootRun(job_id);
             stoplogRun.setRunstate("stopped");
             try {
                 saveResultLog(smartdataurl, collection, storage, job_id, stoplog, stoplogRun, false, false);
@@ -980,7 +980,8 @@ public class JobRunner {
 
             if (chainrunid != null) {
                 Schedule schedule = schedules.get(this.getJobCode(smartdataurl, collection, storage, jobid));
-                boolean running = schedule != null && schedule.running && chainrunid.equals(schedule.chainrunid);
+                RunRecord current = schedule != null && schedule.running ? schedule.current : null;
+                boolean running = current != null && chainrunid.equals(current.getChainrunid());
                 JsonObject row = runRows.get(jobid);
                 if (running || row != null) {
                     job.add("lastlog", row != null ? Json.createArrayBuilder().add(row) : Json.createArrayBuilder());
@@ -1332,14 +1333,14 @@ public class JobRunner {
         if (run != null && run.getParentrunid() != null) {
             currun = schedule.repeating ? run.nextRun() : run;
         } else {
-            currun = new ChainRun(run != null ? run.getChainid() : null).newRootRun();
+            currun = new ChainRun(run != null ? run.getChainid() : null).newRootRun(jobid);
             if (run != null) {
                 currun.setInput(run.getInput());
                 currun.setInputhash(run.getInputhash());
                 currun.setAttempt(run.getAttempt());
             }
         }
-        schedule.chainrunid = currun.getChainrunid();
+        schedule.current = currun;
 
         try {
             // Stop time check
