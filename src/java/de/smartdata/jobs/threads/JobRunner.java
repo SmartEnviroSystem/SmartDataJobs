@@ -170,7 +170,7 @@ public class JobRunner {
      * @return JsonArray with information for every job
      * @throws JobRunnerException
      */
-    public JsonArray startAll(String smartdataurl, String collection, String storage) throws JobRunnerException {
+    public synchronized JsonArray startAll(String smartdataurl, String collection, String storage) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
             this.assignChainIds(acc, storage, collection);
@@ -400,6 +400,11 @@ public class JobRunner {
             synchronized (pipelineLock) {
                 if (runRecord.getChainRun().isStopped()) {
                     return returnJson.add("state", "stopped").build();
+                }
+                Schedule existing = schedules.get(jobCode);
+                if (!inPipeline && existing != null && !existing.future.isDone()) {
+                    return returnJson.add("state", existing.running ? "running" : "waiting")
+                            .add("statemsg", "Job is already scheduled.").build();
                 }
                 synchronized (schedule) {
                     if (repeatsecs == 0) {
@@ -650,8 +655,10 @@ public class JobRunner {
             Schedule schedule = new Schedule(repeatsecs != 0);
             Runnable tick = () -> {
                 if (end != null && LocalDateTime.now().isAfter(end)) {
-                    schedule.stop(false);
-                    schedules.remove(code, schedule);
+                    synchronized (pipelineLock) {
+                        schedule.stop(false);
+                        schedules.remove(code, schedule);
+                    }
                     return;
                 }
                 try {
@@ -662,7 +669,11 @@ public class JobRunner {
                 }
             };
             ScheduledExecutorService executor = pipeline.getInt("priority", 0) > 0 ? priorityExecutor : executorService;
-            synchronized (schedule) {
+            synchronized (pipelineLock) {
+                Schedule existing = schedules.get(code);
+                if (existing != null && !existing.future.isDone()) {
+                    continue;
+                }
                 schedule.future = repeatsecs == 0
                         ? executor.schedule(tick, delay, TimeUnit.SECONDS)
                         : executor.scheduleWithFixedDelay(tick, delay, repeatsecs, TimeUnit.SECONDS);
