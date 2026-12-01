@@ -911,70 +911,32 @@ public class JobRunner {
         }
     }
 
-    /**
-     * Check if a field has changed in compare to the run of the job that
-     * triggered this chain hop (replay-fields.md 6.2).
-     *
-     * When the triggering run's identity is known (parentrunid), the exact
-     * predecessor log row is compared. Otherwise the previous row of the
-     * newest two log rows is used as fallback (old behaviour, kept for
-     * callers without run identities).
-     */
-    private boolean checkChanged(String smartdataurl, String collection, String storage, String checkchanged, JsonObject jobinfo, UUID parentrunid) throws SmartDataAccessorException {
+    /** Compare against the last log entry for this job before the triggering run. */
+    private boolean checkChanged(String smartdataurl, String collection, String storage, String attribute, JsonObject jobinfo, UUID runid) throws SmartDataAccessorException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
-        JsonObjectBuilder result = Json.createObjectBuilder();
-        JsonArray jobresults;
-        if (parentrunid != null) {
-            // Exact comparison against the triggering run (replay-fields.md 6.2)
-            jobresults = acc.fetchData(storage, collection + "_log", null, "runid,eq," + parentrunid.toString(), null, null, null, "ts,DESC", 1L, result);
-            if (jobresults.isEmpty()) {
-                Logger.log("There was no run with runid >" + parentrunid + "<. So: Attribute >" + checkchanged + "< has changed.");
-                return true;
-            }
-            String lastvalue = parseResultAttribute(jobresults.getJsonObject(0), checkchanged);
-            String curvalue = jobinfo.getJsonObject("result").getString(checkchanged, null);
-            if (curvalue == null) {
-                Logger.log("Current result has no attribute >" + checkchanged + "<. Attribute has changed.");
-                return true;
-            }
-            if (curvalue.equals(lastvalue)) {
-                Logger.log("Attribute >" + checkchanged + "< has not changed from value >" + lastvalue + "<");
-                return false;
-            }
-            Logger.log("Attribute >" + checkchanged + "< has changed from value >" + lastvalue + "< to value >" + curvalue + "<");
-            return true;
-        } else {
-            jobresults = acc.fetchData(storage, collection + "_log", null, "datajob_id,eq," + jobinfo.getInt("id"), null, null, null, "ts,DESC", 2L, result);
-            if (!jobresults.isEmpty() && jobresults.size() > 1) {
-                String lastvalue = parseResultAttribute(jobresults.getJsonObject(1), checkchanged);
-                String curvalue = jobinfo.getJsonObject("result").getString(checkchanged, null);
-                if (curvalue == null || curvalue.equals(lastvalue)) {
-                    Logger.log("Attribute >" + checkchanged + "< has not changed from value >" + lastvalue + "<");
-                    return false;
-                }
-                Logger.log("Attribute >" + checkchanged + "< has changed from value >" + lastvalue + "< to value >" + curvalue + "<");
-                return true;
-            }
-            Logger.log("There was no previous execution. So: Attribute >" + checkchanged + "< has changed.");
+        String log = collection + "_log";
+        JsonObjectBuilder meta = Json.createObjectBuilder();
+        JsonArray current = acc.fetchData(storage, log, "id", "runid,eq," + runid, null, null, null, null, 1L, meta);
+        if (current.isEmpty()) {
             return true;
         }
-    }
 
-    /**
-     * Extracts an attribute from the result JSON stored in a datajobs_log row.
-     * Returns null when the row or the attribute does not exist or the result
-     * is not valid JSON.
-     */
-    private String parseResultAttribute(JsonObject logrow, String attribute) {
-        String resultstr = logrow.getString("result", null);
-        if (resultstr == null) {
-            return null;
+        // Anchor at this entry even if another run has already written a newer result.
+        String filter = "datajob_id,eq," + jobinfo.getJsonNumber("id") + ";id,lt," + current.getJsonObject(0).getJsonNumber("id");
+        JsonArray previous = acc.fetchData(storage, log, "result", filter, null, null, null, "id,DESC", 1L, meta);
+        if (previous.isEmpty()) {
+            return true;
         }
-        try (JsonReader jsonReader = Json.createReader(new StringReader(resultstr))) {
-            JsonObject jobresultobj = jsonReader.readObject();
-            return jobresultobj.getString(attribute, null);
-        } catch (RuntimeException ex) {
-            return null;
+        String stored = previous.getJsonObject(0).getString("result", null);
+        if (stored == null) {
+            return true;
+        }
+        try (JsonReader reader = Json.createReader(new StringReader(stored))) {
+            JsonValue before = reader.readObject().get(attribute);
+            JsonValue after = jobinfo.getJsonObject("result").get(attribute);
+            return !java.util.Objects.equals(before, after);
+        } catch (JsonException ex) {
+            return true;
         }
     }
 

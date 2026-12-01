@@ -389,7 +389,9 @@ public class SmartDataAccessor {
                 .path(collection)
                 .queryParam("storage", storage);
         if (filter != null) {
-            webTarget = webTarget.queryParam("filter", filter);
+            for (String condition : filter.split(";")) {
+                webTarget = webTarget.queryParam("filter", condition);
+            }
         }
         if (includes != null) {
             webTarget = webTarget.queryParam("includes", includes);
