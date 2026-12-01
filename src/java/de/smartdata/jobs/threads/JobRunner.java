@@ -412,6 +412,39 @@ public class JobRunner {
         }
     }
 
+    /** Stops the pipeline's timer and the jobs of the pipeline that are executing right now. */
+    public JsonObject stopPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
+        JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
+        try {
+            SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+            JsonArray pipelines = acc.fetchData(storage, collection + "_pipelines", null, "id,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder());
+            if (pipelines.isEmpty()) {
+                throw new NoSuchElementException("There is no pipeline >" + chainid + "<.");
+            }
+            Schedule timer = schedules.remove("pipeline:" + this.getJobCode(smartdataurl, collection, storage, chainid));
+            result.add("timer", timer != null && timer.stop(true) ? "stopped" : "none");
+
+            Set<Long> jobs = new HashSet<>(List.of(pipelines.getJsonObject(0).getJsonNumber("startjob_id").longValue()));
+            for (JsonObject edge : acc.fetchData(storage, collection + "_edges", null, "chainid,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
+                jobs.add(edge.getJsonNumber("pre_job_id").longValue());
+                jobs.add(edge.getJsonNumber("post_job_id").longValue());
+            }
+            JsonArrayBuilder stopped = Json.createArrayBuilder();
+            for (long job : jobs) {
+                Schedule schedule = schedules.get(this.getJobCode(smartdataurl, collection, storage, job));
+                if (schedule != null && schedule.running) {
+                    this.stopJob(smartdataurl, collection, storage, job);
+                    stopped.add(job);
+                }
+            }
+            return result.add("stoppedjobs", stopped).add("state", "stopped").build();
+        } catch (SmartDataAccessorException ex) {
+            JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
+            jrex.initCause(ex);
+            throw jrex;
+        }
+    }
+
     /** Reads active fresh from the database; a read error counts as active. */
     private boolean isActive(String smartdataurl, String collection, String storage, long jobid) {
         try {

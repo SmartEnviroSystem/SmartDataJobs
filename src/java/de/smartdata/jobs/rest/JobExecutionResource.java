@@ -304,6 +304,54 @@ public class JobExecutionResource {
         return rob.toResponseStream();
     }
 
+    // A pipeline is stoppable when all of its jobs are stoppable (datajobs.stoppable, not there yet).
+    @GET
+    @Path("/stopPipeline")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "stop one pipeline",
+            description = "Stops the pipeline's timer and its jobs that are executing; their successors are not started.")
+    @APIResponse(responseCode = "200", description = "Pipeline stopped",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"pipeline\": 1, \"timer\": \"stopped\", \"stoppedjobs\": [7], \"state\": \"stopped\"}"))
+    @APIResponse(responseCode = "400", description = "id missing")
+    @APIResponse(responseCode = "404", description = "No pipeline with this id")
+    @APIResponse(responseCode = "500", description = "Error message")
+    public Response stopPipeline(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Pipeline id (datajobs_pipelines.id)", required = true) @QueryParam("id") Long id) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (id == null) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter id is required.");
+            return rob.toResponseStream();
+        }
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        try {
+            jobrunner.stopPipeline(smartdataurl, collection, storage, id).forEach(rob::add);
+            rob.setStatus(Response.Status.OK);
+        } catch (NoSuchElementException ex) {
+            rob.setStatus(Response.Status.NOT_FOUND);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (JobRunnerException jrex) {
+            rob.addException(jrex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponseStream();
+    }
+
     @GET
     @Path("/stop")
     @Produces(MediaType.APPLICATION_JSON)
