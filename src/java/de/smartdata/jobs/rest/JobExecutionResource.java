@@ -257,10 +257,12 @@ public class JobExecutionResource {
     @Operation(summary = "start one pipeline",
             description = "Starts the start job of the pipeline, its successors follow the pipeline's edges. "
                     + "Manual starts always run; timerenabled only switches the pipeline's timer. "
-                    + "The returned chainrunid identifies the run in the log and for /replay.")
-    @APIResponse(responseCode = "200", description = "Pipeline started",
+                    + "The returned chainrunid identifies the run in the log and for /replay. "
+                    + "While an earlier pipeline run shares a job with it, the run gets state waiting "
+                    + "and starts once those runs (waitingfor) are done.")
+    @APIResponse(responseCode = "200", description = "Pipeline started or waiting",
             content = @Content(mediaType = "application/json",
-                    example = "{\"pipeline\": 1, \"chainrunid\": \"0b9c...\", \"jobs\": [{\"id\": 6, \"executionmode\": \"once\"}]}"))
+                    example = "{\"pipeline\": 1, \"chainrunid\": \"0b9c...\", \"state\": \"started\", \"jobs\": [{\"id\": 6, \"executionmode\": \"once\"}]}"))
     @APIResponse(responseCode = "400", description = "id missing")
     @APIResponse(responseCode = "404", description = "No pipeline with this id")
     @APIResponse(responseCode = "409", description = "The start job is inactive, nothing was started")
@@ -310,10 +312,11 @@ public class JobExecutionResource {
     @Path("/stopPipeline")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "stop one pipeline",
-            description = "Stops the pipeline's timer and its jobs that are executing; their successors are not started.")
+            description = "Stops the pipeline's timer and its jobs that are executing; their successors are not started. "
+                    + "Waiting runs of the pipeline are cancelled (cancelledruns).")
     @APIResponse(responseCode = "200", description = "Pipeline stopped",
             content = @Content(mediaType = "application/json",
-                    example = "{\"pipeline\": 1, \"timer\": \"stopped\", \"stoppedjobs\": [7], \"state\": \"stopped\"}"))
+                    example = "{\"pipeline\": 1, \"timer\": \"stopped\", \"cancelledruns\": [], \"stoppedjobs\": [7], \"state\": \"stopped\"}"))
     @APIResponse(responseCode = "400", description = "id missing")
     @APIResponse(responseCode = "404", description = "No pipeline with this id")
     @APIResponse(responseCode = "409", description = "A job of the pipeline is not stoppable, nothing was stopped")

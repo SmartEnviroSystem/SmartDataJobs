@@ -28,8 +28,10 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -71,6 +73,26 @@ public class JobRunner {
     private ScheduledExecutorService priorityExecutor;
 
     private final Map<String, Schedule> schedules = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /**
+     * A pipeline run that executes or waits. A run waits at its start until
+     * no earlier run shares a job with it, never in the middle of the run.
+     */
+    private record PipelineRun(String smartdataurl, String collection, String storage, long chainid, long startjob, Set<Long> jobs, ChainRun chainRun) {
+
+        String scope() {
+            return smartdataurl + collection + storage;
+        }
+
+        boolean conflicts(PipelineRun other) {
+            return scope().equals(other.scope()) && !Collections.disjoint(jobs, other.jobs);
+        }
+    }
+
+    // Both guarded by pipelineLock, in start order.
+    private final Object pipelineLock = new Object();
+    private final List<PipelineRun> activePipelineRuns = new ArrayList<>();
+    private final List<PipelineRun> waitingPipelineRuns = new ArrayList<>();
 
     /** A scheduled job and whether it is executing or stopped. */
     private static class Schedule {
@@ -208,6 +230,9 @@ public class JobRunner {
             // Jobs array from database
             JsonObjectBuilder result = Json.createObjectBuilder();
             JsonArray jobs = acc.fetchData(storage, collection, null, "id,eq," + jobid, null, null, null, null, null, result);
+            if (jobs.isEmpty() && run != null) {
+                run.close();
+            }
             // Jobs array for output (because fetched one is not modifyable)
             JsonArrayBuilder jobinfos = Json.createArrayBuilder();
             for (JsonObject job : jobs.getValuesAs(JsonObject.class)) {
@@ -221,6 +246,9 @@ public class JobRunner {
             }
             return jobinfos.build();
         } catch (SmartDataAccessorException ex) {
+            if (run != null) {
+                run.close();
+            }
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
             throw jrex;
@@ -241,17 +269,26 @@ public class JobRunner {
      * @return JsonObject with job info and execution results
      */
     private JsonObject executeJob(String smartdataurl, String collection, String storage, JsonObject job, SmartDataAccessor acc, JsonObject preJobInfo, RunRecord run) {
+        // Open run record when not called from a chain
+        final RunRecord runRecord = run != null ? run : new ChainRun(null).newRootRun(job.getJsonNumber("id").longValue());
+        JsonObject result = null;
+        try {
+            result = this.scheduleJob(smartdataurl, collection, storage, job, acc, preJobInfo, runRecord);
+            return result;
+        } finally {
+            // A scheduled run closes itself once it is done.
+            if (result == null || !result.containsKey("executionmode")) {
+                runRecord.close();
+            }
+        }
+    }
+
+    private JsonObject scheduleJob(String smartdataurl, String collection, String storage, JsonObject job, SmartDataAccessor acc, JsonObject preJobInfo, RunRecord runRecord) {
         Logger.log("executeJob(" + job.getInt("id") + ")");
 
         // Create Json for returning info about executed (onc time execution) or sheduled (recurring execution) job
         JsonObjectBuilder returnJson = Json.createObjectBuilder(job);
         Long jobid = job.getJsonNumber("id").longValue();
-
-        // Open run record when not called from a chain
-        if (run == null) {
-            run = new ChainRun(null).newRootRun(jobid);
-        }
-        final RunRecord runRecord = run;
 
         try {
             if (!job.getBoolean("active", false)) {
@@ -356,6 +393,7 @@ public class JobRunner {
 
             String jobCode = this.getJobCode(smartdataurl, collection, storage, jobid);
             Schedule schedule = new Schedule(repeatsecs != 0);
+            schedule.current = runRecord;
             Runnable runnableTask = () -> runJobAsync(jobsaction, smartdataurl, collection, storage, job, jobid, end, jobparamobj, runRecord, schedule);
             ScheduledExecutorService executor = priority > 0 ? priorityExecutor : executorService;
             // The first tick waits in begin() until the future is set.
@@ -391,21 +429,54 @@ public class JobRunner {
         return this.executeJob(smartdataurl, collection, storage, job, acc, preJobInfo, null);
     }
 
-    /** Runs the pipeline from its start job; the chainrunid identifies the run in the log. */
+    /**
+     * Runs the pipeline from its start job; the chainrunid identifies the run
+     * in the log. While an earlier pipeline run shares a job with it, the run
+     * waits and starts once those runs are done.
+     */
     public JsonObject startPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
+        return this.startPipeline(smartdataurl, collection, storage, chainid, false);
+    }
+
+    /** @param tick a timer tick does not queue a second waiting run of the pipeline */
+    private JsonObject startPipeline(String smartdataurl, String collection, String storage, long chainid, boolean tick) throws JobRunnerException {
         try {
-            JsonArray pipelines = new SmartDataAccessor(smartdataurl).fetchData(storage, collection + "_pipelines", null, "id,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder());
-            if (pipelines.isEmpty()) {
-                throw new NoSuchElementException("There is no pipeline >" + chainid + "<.");
-            }
-            long startjob = pipelines.getJsonObject(0).getJsonNumber("startjob_id").longValue();
+            SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+            JsonObject pipeline = this.loadPipeline(acc, storage, collection, chainid);
+            long startjob = pipeline.getJsonNumber("startjob_id").longValue();
             if (!this.isActive(smartdataurl, collection, storage, startjob)) {
                 throw new IllegalStateException("The start job >" + startjob + "< of pipeline >" + chainid + "< is inactive.");
             }
-            ChainRun chainRun = new ChainRun(chainid);
-            JsonArray jobs = this.start(smartdataurl, collection, storage, startjob, null, chainRun.newRootRun(startjob));
-            return Json.createObjectBuilder().add("pipeline", chainid)
-                    .add("chainrunid", chainRun.getChainrunid().toString()).add("jobs", jobs).build();
+            PipelineRun run = new PipelineRun(smartdataurl, collection, storage, chainid, startjob,
+                    this.pipelineJobs(acc, storage, collection, pipeline), new ChainRun(chainid));
+            JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
+            JsonArrayBuilder waitingfor = Json.createArrayBuilder();
+            boolean waits = false;
+            synchronized (pipelineLock) {
+                if (tick && waitingPipelineRuns.stream().anyMatch(w -> w.scope().equals(run.scope()) && w.chainid() == chainid)) {
+                    return result.add("state", "skipped")
+                            .add("statemsg", "A run of pipeline >" + chainid + "< is already waiting.").build();
+                }
+                for (PipelineRun other : activePipelineRuns) {
+                    if (other.conflicts(run)) {
+                        waitingfor.add(other.chainRun().getChainrunid().toString());
+                        waits = true;
+                    }
+                }
+                for (PipelineRun other : waitingPipelineRuns) {
+                    if (other.conflicts(run)) {
+                        waitingfor.add(other.chainRun().getChainrunid().toString());
+                        waits = true;
+                    }
+                }
+                (waits ? waitingPipelineRuns : activePipelineRuns).add(run);
+            }
+            result.add("chainrunid", run.chainRun().getChainrunid().toString());
+            if (waits) {
+                Logger.log("Pipeline run >" + run.chainRun().getChainrunid() + "< of pipeline >" + chainid + "< waits for runs that share jobs with it.");
+                return result.add("state", "waiting").add("waitingfor", waitingfor).build();
+            }
+            return result.add("state", "started").add("jobs", this.launch(run)).build();
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
@@ -413,20 +484,77 @@ public class JobRunner {
         }
     }
 
+    private JsonArray launch(PipelineRun run) throws JobRunnerException {
+        run.chainRun().onDone(() -> this.pipelineRunDone(run));
+        try {
+            return this.start(run.smartdataurl(), run.collection(), run.storage(), run.startjob(), null, run.chainRun().newRootRun(run.startjob()));
+        } catch (JobRunnerException | RuntimeException ex) {
+            this.pipelineRunDone(run);
+            throw ex;
+        }
+    }
+
+    private void pipelineRunDone(PipelineRun run) {
+        synchronized (pipelineLock) {
+            if (!activePipelineRuns.remove(run)) {
+                return;
+            }
+        }
+        Logger.log("Pipeline run >" + run.chainRun().getChainrunid() + "< of pipeline >" + run.chainid() + "< is done.");
+        this.startWaitingPipelineRuns();
+    }
+
+    /** Starts the waiting runs, in start order, that share no job with an earlier run. */
+    private void startWaitingPipelineRuns() {
+        List<PipelineRun> next = new ArrayList<>();
+        synchronized (pipelineLock) {
+            List<PipelineRun> earlier = new ArrayList<>(activePipelineRuns);
+            for (Iterator<PipelineRun> it = waitingPipelineRuns.iterator(); it.hasNext();) {
+                PipelineRun waiting = it.next();
+                if (earlier.stream().noneMatch(waiting::conflicts)) {
+                    it.remove();
+                    activePipelineRuns.add(waiting);
+                    next.add(waiting);
+                }
+                earlier.add(waiting);
+            }
+        }
+        for (PipelineRun run : next) {
+            CompletableFuture.runAsync(() -> {
+                try {
+                    Logger.log("Starting waiting pipeline run >" + run.chainRun().getChainrunid() + "< of pipeline >" + run.chainid() + "<.");
+                    this.launch(run);
+                } catch (JobRunnerException | RuntimeException ex) {
+                    Logger.log("Could not start waiting pipeline run >" + run.chainRun().getChainrunid() + "<: " + ex.getLocalizedMessage());
+                }
+            });
+        }
+    }
+
+    private JsonObject loadPipeline(SmartDataAccessor acc, String storage, String collection, long chainid) throws SmartDataAccessorException {
+        JsonArray pipelines = acc.fetchData(storage, collection + "_pipelines", null, "id,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder());
+        if (pipelines.isEmpty()) {
+            throw new NoSuchElementException("There is no pipeline >" + chainid + "<.");
+        }
+        return pipelines.getJsonObject(0);
+    }
+
+    /** The start job and every job on an edge of the pipeline. */
+    private Set<Long> pipelineJobs(SmartDataAccessor acc, String storage, String collection, JsonObject pipeline) throws SmartDataAccessorException {
+        Set<Long> jobs = new HashSet<>(List.of(pipeline.getJsonNumber("startjob_id").longValue()));
+        for (JsonObject edge : acc.fetchData(storage, collection + "_edges", null, "chainid,eq," + pipeline.getJsonNumber("id").longValue(), null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
+            jobs.add(edge.getJsonNumber("pre_job_id").longValue());
+            jobs.add(edge.getJsonNumber("post_job_id").longValue());
+        }
+        return jobs;
+    }
+
     /** Stops the pipeline's timer and the jobs of the pipeline that are executing right now. */
     public JsonObject stopPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
         JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
         try {
             SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
-            JsonArray pipelines = acc.fetchData(storage, collection + "_pipelines", null, "id,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder());
-            if (pipelines.isEmpty()) {
-                throw new NoSuchElementException("There is no pipeline >" + chainid + "<.");
-            }
-            Set<Long> jobs = new HashSet<>(List.of(pipelines.getJsonObject(0).getJsonNumber("startjob_id").longValue()));
-            for (JsonObject edge : acc.fetchData(storage, collection + "_edges", null, "chainid,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
-                jobs.add(edge.getJsonNumber("pre_job_id").longValue());
-                jobs.add(edge.getJsonNumber("post_job_id").longValue());
-            }
+            Set<Long> jobs = this.pipelineJobs(acc, storage, collection, this.loadPipeline(acc, storage, collection, chainid));
             List<Long> unstoppable = jobs.stream().filter(job -> !this.isStoppable(smartdataurl, collection, storage, job)).toList();
             if (!unstoppable.isEmpty()) {
                 throw new IllegalStateException("Pipeline >" + chainid + "< is not stoppable, its jobs " + unstoppable + " are not stoppable.");
@@ -434,6 +562,19 @@ public class JobRunner {
 
             Schedule timer = schedules.remove("pipeline:" + this.getJobCode(smartdataurl, collection, storage, chainid));
             result.add("timer", timer != null && timer.stop(true) ? "stopped" : "none");
+            JsonArrayBuilder cancelled = Json.createArrayBuilder();
+            String scope = smartdataurl + collection + storage;
+            synchronized (pipelineLock) {
+                waitingPipelineRuns.removeIf(waiting -> {
+                    boolean ours = waiting.scope().equals(scope) && waiting.chainid() == chainid;
+                    if (ours) {
+                        cancelled.add(waiting.chainRun().getChainrunid().toString());
+                    }
+                    return ours;
+                });
+            }
+            result.add("cancelledruns", cancelled);
+            this.startWaitingPipelineRuns();
             JsonArrayBuilder stopped = Json.createArrayBuilder();
             for (long job : jobs) {
                 Schedule schedule = schedules.get(this.getJobCode(smartdataurl, collection, storage, job));
@@ -494,7 +635,7 @@ public class JobRunner {
                     return;
                 }
                 try {
-                    this.startPipeline(smartdataurl, collection, storage, id);
+                    this.startPipeline(smartdataurl, collection, storage, id, true);
                 } catch (JobRunnerException | RuntimeException ex) {
                     // Must not escape: an exception would end the repeating timer.
                     Logger.log("Could not start pipeline >" + id + "<: " + ex.getLocalizedMessage());
@@ -880,6 +1021,10 @@ public class JobRunner {
             }
         }
         schedules.clear();
+        synchronized (pipelineLock) {
+            activePipelineRuns.clear();
+            waitingPipelineRuns.clear();
+        }
 
         result.add("state", "stopped");
         result.add("statemsg", "All running jobs are gracefully stopped.");
@@ -903,7 +1048,12 @@ public class JobRunner {
         }
         // A tick stopping itself must not interrupt its own thread.
         // An executing run logs the stop in its own row.
-        if (schedule != null && schedule.stop(run == null) && (run != null || !schedule.running)) {
+        boolean stopped = schedule != null && schedule.stop(run == null);
+        // A run that never began is done now.
+        if (stopped && !schedule.running && schedule.current != null) {
+            schedule.current.close();
+        }
+        if (stopped && (run != null || !schedule.running)) {
             JsonObject stoplog = Json.createObjectBuilder()
                     .add("state", "stopped")
                     .add("statemsg", "Job execution was stopped.").build();
@@ -1315,6 +1465,7 @@ public class JobRunner {
      */
     private void runJobAsync(Action jobsaction, String smartdataurl, String collection, String storage, JsonObject job, long jobid, LocalDateTime stop, JsonObject params, RunRecord run, Schedule schedule) {
         if (!schedule.begin()) {
+            run.close();
             return;
         }
         Logger.startProcess(jobid + " (" + job.getString("name") + "):" + Instant.now().toString());
@@ -1324,8 +1475,10 @@ public class JobRunner {
         // Each execution gets its own runid. A root tick starts a new chain run,
         // a successor keeps its lineage (a repeating one gets a new runid per tick).
         final RunRecord currun;
-        if (run != null && run.getParentrunid() != null) {
-            currun = schedule.repeating ? run.nextRun() : run;
+        if (run != null && !schedule.repeating) {
+            currun = run;
+        } else if (run != null && run.getParentrunid() != null) {
+            currun = run.nextRun();
         } else {
             currun = new ChainRun(run != null ? run.getChainid() : null).newRootRun(jobid);
             if (run != null) {
@@ -1335,6 +1488,7 @@ public class JobRunner {
             }
         }
         schedule.current = currun;
+        boolean handedOver = false;
 
         try {
             // Stop time check
@@ -1415,12 +1569,16 @@ public class JobRunner {
                 return;
             }
             final RunRecord chainParentRun = currun;
+            handedOver = true;
             CompletableFuture.runAsync(() -> {
                 try {
                     this.startJobChain(smartdataurl, collection, storage, innerJobinfoBuilt, chainParentRun);
                 } catch (Exception e) {
                     Logger.log("Error while starting jobChain for job >" + jobid + "<: " + e.getLocalizedMessage());
                     e.printStackTrace();
+                } finally {
+                    // Closed after its successors are opened, so the chain run is not done in between.
+                    chainParentRun.close();
                 }
             });
         } catch (Exception e) {
@@ -1440,6 +1598,9 @@ public class JobRunner {
             Logger.log("Error occured while executing job >" + jobid + "<: " + e.getLocalizedMessage());
             e.printStackTrace();
         } finally {
+            if (!handedOver) {
+                currun.close();
+            }
             schedule.running = false;
             if (!schedule.repeating) {
                 schedules.remove(jobCode, schedule);

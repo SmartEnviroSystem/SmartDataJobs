@@ -3,6 +3,7 @@ package de.smartdata.jobs.data;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * One execution of a chain (pipeline) and its job runs.
@@ -15,6 +16,8 @@ public class ChainRun {
     private final UUID chainrunid = UUID.randomUUID();
     private final Long chainid;
     private final List<RunRecord> runs = new CopyOnWriteArrayList<>();
+    private final AtomicInteger open = new AtomicInteger();
+    private volatile Runnable onDone;
 
     public ChainRun(Long chainid) {
         this.chainid = chainid;
@@ -45,9 +48,22 @@ public class ChainRun {
         return run;
     }
 
+    /** Runs once when the last open run of this chain run is closed. */
+    public void onDone(Runnable onDone) {
+        this.onDone = onDone;
+    }
+
     RunRecord add(UUID runid, long jobid) {
         RunRecord run = new RunRecord(this, runid, jobid);
+        open.incrementAndGet();
         runs.add(run);
         return run;
+    }
+
+    void closed() {
+        Runnable done = onDone;
+        if (open.decrementAndGet() == 0 && done != null) {
+            done.run();
+        }
     }
 }

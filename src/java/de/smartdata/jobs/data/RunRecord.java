@@ -2,6 +2,7 @@ package de.smartdata.jobs.data;
 
 import java.time.OffsetDateTime;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Identity and bookkeeping of a single job run (replay-fields.md §3.2).
@@ -33,6 +34,7 @@ public class RunRecord {
     private OffsetDateTime resultvaliduntil;
     private long durationms = -1;
     private UUID inputfromrunid;
+    private final AtomicBoolean closed = new AtomicBoolean();
 
     RunRecord(ChainRun chainRun, UUID runid, long jobid) {
         this.chainRun = chainRun;
@@ -165,6 +167,16 @@ public class RunRecord {
 
     public void setInputfromrunid(UUID inputfromrunid) {
         this.inputfromrunid = inputfromrunid;
+    }
+
+    /**
+     * Marks the run as done: it ended without running, or it ran and its
+     * successors are opened. Only the first call counts.
+     */
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            chainRun.closed();
+        }
     }
 
     /** A new run with the same lineage and input. */
