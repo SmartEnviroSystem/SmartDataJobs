@@ -10,9 +10,11 @@ import de.ngi.restutils.DateTimeParser;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonArrayBuilder;
+import jakarta.json.JsonException;
 import jakarta.json.JsonNumber;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
+import jakarta.json.JsonString;
 import jakarta.json.JsonReader;
 import jakarta.json.JsonValue;
 import java.io.StringReader;
@@ -242,14 +244,15 @@ public class JobRunner {
         }
         final RunRecord runRecord = run;
 
-        // Check if job is active
-        boolean active = job.getBoolean("active", false);
-        if (!active) {
-            returnJson.add("state", "Job >" + job.getString("name") + "< is currently inactive.");
-            return returnJson.build();
-        }
-
         try {
+            if (!job.getBoolean("active", false)) {
+                returnJson.add("state", "skipped");
+                returnJson.add("statemsg", "Job >" + job.getString("name") + "< is currently inactive.");
+                runRecord.setRunstate("skipped");
+                saveResultLog(smartdataurl, collection, storage, jobid, returnJson.build(), runRecord, false, false);
+                return returnJson.build();
+            }
+
             // Get jobs action
             final Action jobsaction = getJobAction(job);
 
@@ -326,7 +329,8 @@ public class JobRunner {
             }
 
             if (delay < 0) {
-                returnJson.add("state", "Job not started because start time lies in the past.");
+                returnJson.add("state", "skipped");
+                returnJson.add("statemsg", "Job not started because start time lies in the past.");
                 return returnJson.build();
             }
 
@@ -529,9 +533,7 @@ public class JobRunner {
                 // when the predecessor failed; onerror=run forces the successor
                 // to start despite the failure (compensation/cleanup job).
                 JsonObject resultObj = jobinfo.getJsonObject("result");
-                boolean preFailed = resultObj != null
-                        && ("failed".equals(resultObj.getString("state", ""))
-                        || "error".equals(resultObj.getString("state", "")));
+                boolean preFailed = resultObj != null && RunOutcome.from(resultObj).isError();
                 if (preFailed && "fail".equals(onerror)) {
                     Logger.log("Did not start chained job >" + post_job_id + "< and stopped chain run because onerror=fail (predecessor failed).");
                     results.add("Did not execute chained job >" + post_job_id + "< because predecessor failed and onerror=fail stops the chain run.");
@@ -548,7 +550,7 @@ public class JobRunner {
                         continue;
                     }
                     JsonValue resultValue = resultObj.get(checkkey);
-                    if (resultValue != null && resultValue.toString().replace("\"", "").equals(checkvalue)) {
+                    if (matchesCheckValue(resultValue, checkvalue)) {
                         // Check if state has changed
                         if (checkchanged != null && !this.checkChanged(smartdataurl, collection, storage, checkchanged, jobinfo, parentrunid)) {
                             Logger.log("Did not execute chained job >" + post_job_id + "< because result >" + checkchanged + "< has not changed.");
@@ -793,7 +795,7 @@ public class JobRunner {
         if (schedule != null && schedule.stop(run == null)) {
             JsonObject stoplog = Json.createObjectBuilder()
                     .add("state", "stopped")
-                    .add("stateMsg", "Job execution was stopped.").build();
+                    .add("statemsg", "Job execution was stopped.").build();
             RunRecord stoplogRun = run != null ? run : this.newRootRun();
             stoplogRun.setRunstate("stopped");
             try {
@@ -845,24 +847,29 @@ public class JobRunner {
             long jobid = curJob.getJsonNumber("id").longValue();
             job.add("id", jobid);
 
-            // Get actual state
+            // Get last activity log
+            JsonArray data = null;
+            try {
+                JsonObjectBuilder result = Json.createObjectBuilder();
+                data = acc.fetchData(storage, collection + "_log", null, "datajob_id,eq," + jobid, "ts", null, null, "ts,DESC", 1L, result);
+                job.add("lastlog", data);
+            } catch (SmartDataAccessorException ex) {
+                job.add("error", "Could not fetch last activity: " + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
+            }
+
+            // Get actual state, idle jobs report their last run
             String jobCode = this.getJobCode(smartdataurl, collection, storage, jobid);
             Schedule schedule = schedules.get(jobCode);
             if (schedule != null && schedule.running) {
                 job.add("state", "running");
-            } else if (schedule == null || schedule.future.isDone()) {
-                job.add("state", "stopped");
-            } else {
+            } else if (schedule != null && !schedule.future.isDone()) {
                 job.add("state", "waiting");
-            }
-
-            // Get last activity log
-            try {
-                JsonObjectBuilder result = Json.createObjectBuilder();
-                JsonArray data = acc.fetchData(storage, collection + "_log", null, "datajob_id,eq," + jobid, "ts", null, null, "ts,DESC", 1L, result);
-                job.add("lastlog", data);
-            } catch (SmartDataAccessorException ex) {
-                job.add("error", "Could not fetch last activity: " + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
+            } else if (data == null) {
+                job.add("state", "unknown");
+            } else if (data.isEmpty()) {
+                job.add("state", "never_started");
+            } else {
+                job.add("state", data.getJsonObject(0).getString("runstate", "unknown"));
             }
             jab.add(job);
         }
@@ -1223,15 +1230,12 @@ public class JobRunner {
             innerJobinfo.add("params", params);
             innerJobinfo.add("result", result);
 
-            // Derive the error flags from the action's own verdict instead of hardcoding them
-            String state = result.getString("state", "");
-            String statemsg = result.containsKey("statemsg")
-                    ? result.getString("statemsg")
-                    : result.getString("stateMsg", null);
-            boolean haserror = "failed".equals(state) || "error".equals(state);
-            boolean wastimeout = statemsg != null && statemsg.toLowerCase().contains("timeout");
+            RunOutcome outcome = RunOutcome.from(result);
+            String statemsg = result.getString("statemsg", result.getString("stateMsg", null));
+            boolean haserror = outcome.isError();
+            boolean wastimeout = outcome == RunOutcome.TIMEOUT;
 
-            currun.setRunstate(this.deriveRunstate(wastimeout, haserror));
+            currun.setRunstate(outcome.value());
             currun.setErrorclass(this.deriveErrorclass(statemsg, result, haserror));
             JsonObject innerJobinfoBuilt = innerJobinfo.build();
 
@@ -1289,24 +1293,23 @@ public class JobRunner {
         }
     }
 
-    /**
-     * Maps the action verdict to the normalised runstate vocabulary
-     * (replay-fields.md 3.2):
-     * scheduled|running|finished|failed|error|timeout|stopped|skipped|replayed
-     *
-     * Keyed on the canonical error decision (iserror) so the free-text state
-     * can never disagree with the denormalised iserror column: every
-     * non-error outcome - including the free-form positive states like
-     * "connected" or "nothing todo" - collapses to finished.
-     */
-    private String deriveRunstate(boolean wastimeout, boolean haserror) {
-        if (wastimeout) {
-            return "timeout";
+    /** Compares the text column checkvalue by the JSON type of the result value. */
+    static boolean matchesCheckValue(JsonValue actual, String expected) {
+        if (actual == null || expected == null) {
+            return false;
         }
-        if (haserror) {
-            return "failed";
+        if (actual instanceof JsonString str) {
+            return str.getString().equals(expected);
         }
-        return "finished";
+        try (JsonReader reader = Json.createReader(new StringReader(expected))) {
+            JsonValue value = reader.readValue();
+            if (actual instanceof JsonNumber a && value instanceof JsonNumber b) {
+                return a.bigDecimalValue().compareTo(b.bigDecimalValue()) == 0;
+            }
+            return actual.equals(value);
+        } catch (JsonException ex) {
+            return false;
+        }
     }
 
     /**

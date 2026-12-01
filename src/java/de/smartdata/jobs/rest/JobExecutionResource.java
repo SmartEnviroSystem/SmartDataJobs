@@ -314,7 +314,8 @@ public class JobExecutionResource {
     @Path("/states")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "states",
-            description = "Lists the state and last log of all jobs.")
+            description = "Lists each job with its latest log. Active schedules report waiting or running. "
+                    + "Other jobs report their last run state, never_started for an empty history, or unknown if unavailable.")
     @APIResponse(
             responseCode = "200",
             description = "Job states",
