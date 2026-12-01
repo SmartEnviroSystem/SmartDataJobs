@@ -24,7 +24,7 @@ enum RunOutcome {
             case "skipped" -> SKIPPED;
             case "timeout" -> TIMEOUT;
             case "error", "failed" -> {
-                String message = result.getString("statemsg", result.getString("stateMsg", "")).toLowerCase(Locale.ROOT);
+                String message = result.getString("statemsg", "").toLowerCase(Locale.ROOT);
                 if (message.contains("timeout") || message.contains("timed out")) {
                     yield TIMEOUT;
                 }

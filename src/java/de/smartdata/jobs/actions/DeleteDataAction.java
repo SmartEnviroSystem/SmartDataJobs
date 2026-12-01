@@ -83,10 +83,10 @@ public class DeleteDataAction extends Action {
 
         } catch (SmartDataAccessorException e) {
             result.add("state", "failed");
-            result.add("stateMsg", e.getMessage());
+            result.add("statemsg", e.getMessage());
         } catch (Exception e) {
             result.add("state", "failed");
-            result.add("stateMsg", "Unexpected error: " + e.getMessage());
+            result.add("statemsg", "Unexpected error: " + e.getMessage());
         }
 
         return result.build();

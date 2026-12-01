@@ -331,6 +331,11 @@ public class JobRunner {
             if (delay < 0) {
                 returnJson.add("state", "skipped");
                 returnJson.add("statemsg", "Job not started because start time lies in the past.");
+                // A chain hop must not vanish silently.
+                if (runRecord.getParentrunid() != null) {
+                    runRecord.setRunstate("skipped");
+                    saveResultLog(smartdataurl, collection, storage, jobid, returnJson.build(), runRecord, false, false);
+                }
                 return returnJson.build();
             }
 
@@ -792,7 +797,8 @@ public class JobRunner {
             result.add("Job >" + jobCode + "<", "stopped");
         }
         // A tick stopping itself must not interrupt its own thread.
-        if (schedule != null && schedule.stop(run == null)) {
+        // An executing run logs the stop in its own row.
+        if (schedule != null && schedule.stop(run == null) && (run != null || !schedule.running)) {
             JsonObject stoplog = Json.createObjectBuilder()
                     .add("state", "stopped")
                     .add("statemsg", "Job execution was stopped.").build();
@@ -917,7 +923,7 @@ public class JobRunner {
         if (resumePoint == null) {
             for (JsonObject curRun : runs.getValuesAs(JsonObject.class)) {
                 String runstate = curRun.getString("runstate", "");
-                if (!"finished".equals(runstate) && !"replayed".equals(runstate) && curRun.containsKey("runid")) {
+                if (Set.of("failed", "error", "timeout", "skipped").contains(runstate) && curRun.containsKey("runid")) {
                     resumePoint = UUID.fromString(curRun.getString("runid"));
                     break;
                 }
@@ -1231,7 +1237,7 @@ public class JobRunner {
             innerJobinfo.add("result", result);
 
             RunOutcome outcome = RunOutcome.from(result);
-            String statemsg = result.getString("statemsg", result.getString("stateMsg", null));
+            String statemsg = result.getString("statemsg", null);
             boolean haserror = outcome.isError();
             boolean wastimeout = outcome == RunOutcome.TIMEOUT;
 
@@ -1254,8 +1260,17 @@ public class JobRunner {
                 Logger.log("Could not apply result TTL for job >" + jobid + "<: " + ttlex.getLocalizedMessage());
             }
 
+            boolean stoppedMeanwhile = schedule.stopped;
+            if (stoppedMeanwhile) {
+                // A stop is no failure: keep the result, but replay must not resume it.
+                currun.setRunstate("stopped");
+                currun.setErrorclass(null);
+                currun.setResultvaliduntil(null);
+                haserror = false;
+                wastimeout = false;
+            }
             saveResultLog(smartdataurl, collection, storage, jobid, result, currun, haserror, wastimeout);
-            if (schedule.stopped) {
+            if (stoppedMeanwhile) {
                 Logger.log("Job >" + jobid + "< was stopped, chained jobs are not started.");
                 return;
             }
