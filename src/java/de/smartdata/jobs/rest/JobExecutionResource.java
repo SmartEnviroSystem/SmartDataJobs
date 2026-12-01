@@ -21,6 +21,7 @@ import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import java.util.NoSuchElementException;
+import java.util.UUID;
 
 @Path("/jobexecution")
 public class JobExecutionResource {
@@ -428,7 +429,8 @@ public class JobExecutionResource {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "states",
             description = "Lists each job with its latest log. Active schedules report waiting or running. "
-                    + "Other jobs report their last run state, never_started for an empty history, or unknown if unavailable.")
+                    + "Other jobs report their last run state, never_started for an empty history, or unknown if unavailable. "
+                    + "With chainrunid only the jobs of that chain run are listed, with their log row of that run.")
     @APIResponse(
             responseCode = "200",
             description = "Job states",
@@ -439,8 +441,19 @@ public class JobExecutionResource {
     public Response states(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
             @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
-            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage) {
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Optional chain run (uuid), e.g. from startPipeline") @QueryParam("chainrunid") String chainrunid) {
         ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        UUID run = null;
+        if (chainrunid != null) {
+            try {
+                run = UUID.fromString(chainrunid);
+            } catch (IllegalArgumentException ex) {
+                rob.setStatus(Response.Status.BAD_REQUEST);
+                rob.addErrorMessage("chainrunid is not a valid uuid.");
+                return rob.toResponse();
+            }
+        }
         if (smartdataurl == null) {
             smartdataurl = "http://localhost:8080/SmartData";
         }
@@ -453,7 +466,7 @@ public class JobExecutionResource {
         if (storage == null) {
             storage = "public";
         }
-        rob.add("jobs", jobrunner.getJobStates(smartdataurl, collection, storage));
+        rob.add("jobs", jobrunner.getJobStates(smartdataurl, collection, storage, run));
         rob.setStatus(Response.Status.OK);
         return rob.toResponse();
     }

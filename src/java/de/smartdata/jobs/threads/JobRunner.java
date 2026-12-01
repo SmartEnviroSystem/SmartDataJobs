@@ -78,6 +78,7 @@ public class JobRunner {
         Future<?> future;
         volatile boolean running;
         volatile boolean stopped;
+        volatile UUID chainrunid;
 
         Schedule(boolean repeating) {
             this.repeating = repeating;
@@ -947,7 +948,8 @@ public class JobRunner {
      *
      * @return JsonArray with one entry for each job
      */
-    public JsonArray getJobStates(String smartdataurl, String collection, String storage) {
+    /** States of all jobs, or with a chainrunid only of the jobs in that chain run. */
+    public JsonArray getJobStates(String smartdataurl, String collection, String storage, UUID chainrunid) {
         JsonArrayBuilder jab = Json.createArrayBuilder();
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         JsonArray jobs;
@@ -958,10 +960,35 @@ public class JobRunner {
             return jab.build();
         }
 
+        Map<Long, JsonObject> runRows = new HashMap<>();
+        if (chainrunid != null) {
+            try {
+                // Ordered by step, so the latest row of a job wins.
+                for (JsonObject row : acc.fetchRunsOfChain(storage, chainrunid).getValuesAs(JsonObject.class)) {
+                    runRows.put(row.getJsonNumber("datajob_id").longValue(), row);
+                }
+            } catch (SmartDataAccessorException ex) {
+                jab.add(Json.createObjectBuilder().add("error", "Could not fetch chain run: " + JSONFormatter.escapeForJson(ex.getLocalizedMessage())));
+                return jab.build();
+            }
+        }
+
         for (JsonObject curJob : jobs.getValuesAs(JsonObject.class)) {
             JsonObjectBuilder job = Json.createObjectBuilder();
             long jobid = curJob.getJsonNumber("id").longValue();
             job.add("id", jobid);
+
+            if (chainrunid != null) {
+                Schedule schedule = schedules.get(this.getJobCode(smartdataurl, collection, storage, jobid));
+                boolean running = schedule != null && schedule.running && chainrunid.equals(schedule.chainrunid);
+                JsonObject row = runRows.get(jobid);
+                if (running || row != null) {
+                    job.add("lastlog", row != null ? Json.createArrayBuilder().add(row) : Json.createArrayBuilder());
+                    job.add("state", running ? "running" : row.getString("runstate", "unknown"));
+                    jab.add(job);
+                }
+                continue;
+            }
 
             // Get last activity log
             JsonArray data = null;
@@ -1312,6 +1339,7 @@ public class JobRunner {
                 currun.setAttempt(run.getAttempt());
             }
         }
+        schedule.chainrunid = currun.getChainrunid();
 
         try {
             // Stop time check
