@@ -124,6 +124,12 @@
                                 "name": "maxchaindepth",
                                 "type": "int4",
                                 "default": 0
+                            },
+                            {
+                                "isNullable": false,
+                                "name": "stoppable",
+                                "type": "bool",
+                                "default": true
                             }
                         ]
                     }
