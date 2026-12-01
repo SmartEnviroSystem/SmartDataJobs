@@ -310,6 +310,26 @@
                                 "type": "varchar"
                             },
                             {
+                                "name": "active",
+                                "type": "bool"
+                            },
+                            {
+                                "name": "start",
+                                "type": "timestamp"
+                            },
+                            {
+                                "name": "stop",
+                                "type": "timestamp"
+                            },
+                            {
+                                "name": "repeatsecs",
+                                "type": "int4"
+                            },
+                            {
+                                "name": "priority",
+                                "type": "int4"
+                            },
+                            {
                                 "isNullable": false,
                                 "name": "startjob_id",
                                 "type": "int8",
@@ -670,9 +690,7 @@
                             "desc": "Collects data from log for table sensordata",
                             "action": "ReadData",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.507Z",
                             "stop": null,
-                            "repeatsecs": 45,
                             "priority": 0
                         },
                         {
@@ -690,9 +708,7 @@
                             "desc": "Checks if the HSBI server is reachable",
                             "action": "CheckNet",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.507Z",
                             "stop": null,
-                            "repeatsecs": 65,
                             "priority": 0
                         },
                         {
@@ -794,12 +810,20 @@
                             "id": 1,
                             "name": "Aggregate and store sensor data",
                             "desc": "Aggregates the local sensor readings and writes them to the local database.",
+                            "active": false,
+                            "start": "2025-07-01T08:00:00.507Z",
+                            "repeatsecs": 45,
+                            "priority": 0,
                             "startjob_id": 6
                         },
                         {
                             "id": 2,
                             "name": "Synchronise with HSBI",
                             "desc": "When the HSBI server is reachable, sends the local sensor data and confirms the synchronisation.",
+                            "active": false,
+                            "start": "2025-07-01T08:00:00.507Z",
+                            "repeatsecs": 65,
+                            "priority": 0,
                             "startjob_id": 8
                         }
                     ]
