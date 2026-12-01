@@ -26,8 +26,10 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
@@ -144,6 +146,7 @@ public class JobRunner {
     public JsonArray startAll(String smartdataurl, String collection, String storage) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
+            this.assignChainIds(acc, storage, collection);
             // Jobs array from database
             JsonObjectBuilder result = Json.createObjectBuilder();
             JsonArray jobs = acc.fetchData(storage, collection, null, null, null, null, null, null, null, result);
@@ -510,6 +513,7 @@ public class JobRunner {
         UUID chainrunid = parentrun != null ? parentrun.getChainrunid() : null;
         UUID parentrunid = parentrun != null ? parentrun.getRunid() : null;
         int parentStep = parentrun != null ? parentrun.getStep() : 0;
+        Integer runChain = parentrun != null ? parentrun.getChainid() : null;
 
         // Get job chain for job
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
@@ -520,6 +524,15 @@ public class JobRunner {
             for (int i = 0; i < chainedjobs.size(); i++) {
                 JsonObject jobparam = chainedjobs.getJsonObject(i);
                 Long post_job_id = jobparam.getJsonNumber("post_job_id").longValue();
+                Integer edgeChain = chainidOf(jobparam);
+                if (edgeChain == null) {
+                    results.add("Did not execute chained job >" + post_job_id + "< because the chain edge has no chainid.");
+                    continue;
+                }
+                // A root run enters every chain, a successor stays in its own.
+                if (runChain != null && !runChain.equals(edgeChain)) {
+                    continue;
+                }
                 if (!jobparam.getBoolean("active")) {
                     results.add("Did not execute chained job >" + post_job_id + "< because chain element is deactivated.");
                     continue;
@@ -619,6 +632,7 @@ public class JobRunner {
             UUID runid = UUID.randomUUID();
             successorRun.setRunid(runid);
             successorRun.setChainrunid(chainrunid);
+            successorRun.setChainid(chainidOf(chainEdge));
             successorRun.setParentrunid(parentrunid);
             successorRun.setStep(parentStep + 1);
 
@@ -1304,6 +1318,62 @@ public class JobRunner {
     }
 
     /** Compares the text column checkvalue by the JSON type of the result value. */
+    private static Integer chainidOf(JsonObject edge) {
+        return edge.get("chainid") instanceof JsonNumber id ? id.intValue() : null;
+    }
+
+    /** Gives each linear chain of edges without chainid a new chainid; shared or branched jobs need one by hand. */
+    private void assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
+        JsonArray edges = acc.fetchData(storage, collection + "_chain", null, null, null, null, null, null, null, Json.createObjectBuilder());
+        Map<Long, Integer> outgoing = new HashMap<>();
+        Map<Long, Integer> incoming = new HashMap<>();
+        Map<Long, Long> parent = new HashMap<>();
+        int next = 1;
+        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
+            long pre = edge.getJsonNumber("pre_job_id").longValue();
+            long post = edge.getJsonNumber("post_job_id").longValue();
+            outgoing.merge(pre, 1, Integer::sum);
+            incoming.merge(post, 1, Integer::sum);
+            Integer chainid = chainidOf(edge);
+            if (chainid != null) {
+                next = Math.max(next, chainid + 1);
+            } else if (find(parent, pre) != find(parent, post)) {
+                parent.put(find(parent, pre), find(parent, post));
+            }
+        }
+
+        Map<Long, List<JsonObject>> unassigned = new HashMap<>();
+        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
+            if (chainidOf(edge) == null) {
+                unassigned.computeIfAbsent(find(parent, edge.getJsonNumber("pre_job_id").longValue()), k -> new ArrayList<>()).add(edge);
+            }
+        }
+        for (List<JsonObject> chain : unassigned.values()) {
+            Set<Long> jobs = new HashSet<>();
+            chain.forEach(edge -> {
+                jobs.add(edge.getJsonNumber("pre_job_id").longValue());
+                jobs.add(edge.getJsonNumber("post_job_id").longValue());
+            });
+            boolean linear = chain.size() == jobs.size() - 1
+                    && jobs.stream().allMatch(job -> outgoing.getOrDefault(job, 0) <= 1 && incoming.getOrDefault(job, 0) <= 1);
+            if (!linear) {
+                Logger.log("Chain edges " + chain.stream().map(edge -> edge.get("id").toString()).toList()
+                        + " need a chainid: they branch, loop or share a job with another chain.");
+                continue;
+            }
+            for (JsonObject edge : chain) {
+                acc.updateData(collection + "_chain", storage, Json.createObjectBuilder()
+                        .add("id", edge.get("id")).add("chainid", next).build());
+            }
+            next++;
+        }
+    }
+
+    private static long find(Map<Long, Long> parent, long job) {
+        Long up = parent.get(job);
+        return up == null ? job : find(parent, up);
+    }
+
     static boolean matchesCheckValue(JsonValue actual, String expected) {
         if (actual == null || expected == null) {
             return false;

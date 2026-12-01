@@ -20,6 +20,7 @@ public class RunRecord {
 
     private UUID runid;
     private UUID chainrunid;
+    private Integer chainid;
     private UUID parentrunid;
     private int step = 0;
     private String runstate;
@@ -156,11 +157,21 @@ public class RunRecord {
         this.inputfromrunid = inputfromrunid;
     }
 
+    /** The chain whose edges this run follows; null for a root run. */
+    public Integer getChainid() {
+        return chainid;
+    }
+
+    public void setChainid(Integer chainid) {
+        this.chainid = chainid;
+    }
+
     /** A new run with the same lineage and input. */
     public RunRecord nextRun() {
         RunRecord next = new RunRecord();
         next.runid = UUID.randomUUID();
         next.chainrunid = chainrunid;
+        next.chainid = chainid;
         next.parentrunid = parentrunid;
         next.step = step;
         next.attempt = attempt;

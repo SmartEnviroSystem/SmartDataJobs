@@ -226,6 +226,10 @@
                                 "type": "uuid"
                             },
                             {
+                                "name": "chainid",
+                                "type": "int4"
+                            },
+                            {
                                 "name": "durationms",
                                 "type": "int4"
                             }
@@ -361,6 +365,10 @@
                                 "name": "retrydelaysecs",
                                 "type": "int4",
                                 "default": 0
+                            },
+                            {
+                                "name": "chainid",
+                                "type": "int4"
                             }
                         ]
                     }
@@ -737,6 +745,7 @@
                             "id": 1,
                             "pre_job_id": 6,
                             "post_job_id": 7,
+                            "chainid": 1,
                             "checkkey": "state",
                             "checkvalue": "finished",
                             "active": true
@@ -745,6 +754,7 @@
                             "id": 2,
                             "pre_job_id": 8,
                             "post_job_id": 9,
+                            "chainid": 2,
                             "checkkey": "state",
                             "checkvalue": "finished",
                             "active": true
@@ -753,6 +763,7 @@
                             "id": 3,
                             "pre_job_id": 9,
                             "post_job_id": 10,
+                            "chainid": 2,
                             "checkkey": "state",
                             "checkvalue": "finished",
                             "active": true
@@ -761,6 +772,7 @@
                             "id": 4,
                             "pre_job_id": 10,
                             "post_job_id": 14,
+                            "chainid": 2,
                             "checkkey": "httpStatus",
                             "checkvalue": "200",
                             "active": true

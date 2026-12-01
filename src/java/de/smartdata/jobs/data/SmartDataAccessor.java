@@ -582,8 +582,8 @@ public class SmartDataAccessor {
                 + "(datajob_id, result, iserror, wastimeout, ts, "
                 + "runid, chainrunid, parentrunid, step, runstate, "
                 + "input, inputhash, errorclass, attempt, replayofrunid, "
-                + "replayreason, resultvaliduntil, durationms, resultreused, inputfromrunid) "
-                + "VALUES (?, ?, ?, ?, now(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + "replayreason, resultvaliduntil, durationms, resultreused, inputfromrunid, chainid) "
+                + "VALUES (?, ?, ?, ?, now(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement pstmt = con.prepareStatement(insertQuery)) {
             int i = 1;
             pstmt.setLong(i++, datajob_id);
@@ -614,6 +614,7 @@ public class SmartDataAccessor {
                 }
                 pstmt.setBoolean(i++, run.isResultreused());
                 setObjectOrNull(pstmt, i++, run.getInputfromrunid());
+                setObjectOrNull(pstmt, i++, run.getChainid());
             }
             int rowsInserted = pstmt.executeUpdate();
             if (rowsInserted > 0) {
