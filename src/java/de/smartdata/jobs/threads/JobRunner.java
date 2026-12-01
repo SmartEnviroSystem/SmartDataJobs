@@ -421,14 +421,18 @@ public class JobRunner {
             if (pipelines.isEmpty()) {
                 throw new NoSuchElementException("There is no pipeline >" + chainid + "<.");
             }
-            Schedule timer = schedules.remove("pipeline:" + this.getJobCode(smartdataurl, collection, storage, chainid));
-            result.add("timer", timer != null && timer.stop(true) ? "stopped" : "none");
-
             Set<Long> jobs = new HashSet<>(List.of(pipelines.getJsonObject(0).getJsonNumber("startjob_id").longValue()));
             for (JsonObject edge : acc.fetchData(storage, collection + "_edges", null, "chainid,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
                 jobs.add(edge.getJsonNumber("pre_job_id").longValue());
                 jobs.add(edge.getJsonNumber("post_job_id").longValue());
             }
+            List<Long> unstoppable = jobs.stream().filter(job -> !this.isStoppable(smartdataurl, collection, storage, job)).toList();
+            if (!unstoppable.isEmpty()) {
+                throw new IllegalStateException("Pipeline >" + chainid + "< is not stoppable, its jobs " + unstoppable + " are not stoppable.");
+            }
+
+            Schedule timer = schedules.remove("pipeline:" + this.getJobCode(smartdataurl, collection, storage, chainid));
+            result.add("timer", timer != null && timer.stop(true) ? "stopped" : "none");
             JsonArrayBuilder stopped = Json.createArrayBuilder();
             for (long job : jobs) {
                 Schedule schedule = schedules.get(this.getJobCode(smartdataurl, collection, storage, job));
@@ -445,13 +449,21 @@ public class JobRunner {
         }
     }
 
-    /** Reads active fresh from the database; a read error counts as active. */
     private boolean isActive(String smartdataurl, String collection, String storage, long jobid) {
+        return this.jobFlag(smartdataurl, collection, storage, jobid, "active", false);
+    }
+
+    public boolean isStoppable(String smartdataurl, String collection, String storage, long jobid) {
+        return this.jobFlag(smartdataurl, collection, storage, jobid, "stoppable", true);
+    }
+
+    /** Reads a flag of the job fresh from the database; a read error counts as true. */
+    private boolean jobFlag(String smartdataurl, String collection, String storage, long jobid, String flag, boolean missing) {
         try {
             JsonArray jobs = new SmartDataAccessor(smartdataurl).fetchData(storage, collection, null, "id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder());
-            return !jobs.isEmpty() && jobs.getJsonObject(0).getBoolean("active", false);
+            return !jobs.isEmpty() && jobs.getJsonObject(0).getBoolean(flag, missing);
         } catch (SmartDataAccessorException ex) {
-            Logger.log("Could not read active of job >" + jobid + "<: " + ex.getLocalizedMessage());
+            Logger.log("Could not read " + flag + " of job >" + jobid + "<: " + ex.getLocalizedMessage());
             return true;
         }
     }

@@ -304,7 +304,7 @@ public class JobExecutionResource {
         return rob.toResponseStream();
     }
 
-    // A pipeline is stoppable when all of its jobs are stoppable (datajobs.stoppable, not there yet).
+    // A pipeline is stoppable when all of its jobs are stoppable (datajobs.stoppable).
     @GET
     @Path("/stopPipeline")
     @Produces(MediaType.APPLICATION_JSON)
@@ -315,6 +315,7 @@ public class JobExecutionResource {
                     example = "{\"pipeline\": 1, \"timer\": \"stopped\", \"stoppedjobs\": [7], \"state\": \"stopped\"}"))
     @APIResponse(responseCode = "400", description = "id missing")
     @APIResponse(responseCode = "404", description = "No pipeline with this id")
+    @APIResponse(responseCode = "409", description = "A job of the pipeline is not stoppable, nothing was stopped")
     @APIResponse(responseCode = "500", description = "Error message")
     public Response stopPipeline(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
@@ -345,6 +346,9 @@ public class JobExecutionResource {
         } catch (NoSuchElementException ex) {
             rob.setStatus(Response.Status.NOT_FOUND);
             rob.addErrorMessage(ex.getMessage());
+        } catch (IllegalStateException ex) {
+            rob.setStatus(Response.Status.CONFLICT);
+            rob.addErrorMessage(ex.getMessage());
         } catch (JobRunnerException jrex) {
             rob.addException(jrex);
             rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
@@ -358,6 +362,7 @@ public class JobExecutionResource {
     @Operation(summary = "stop one job",
             description = "Stops one running job.")
     @APIResponse(responseCode = "200", description = "Job stopped")
+    @APIResponse(responseCode = "409", description = "The job is not stoppable")
     @APIResponse(
             responseCode = "400",
             description = "Job is not running",
@@ -406,6 +411,11 @@ public class JobExecutionResource {
         if (!jobrunner.jobIsRunning(smartdataurl, collection, storage, id)) {
             rob.setStatus(Response.Status.BAD_REQUEST);
             rob.addErrorMessage("Can't stop job >" + id + "< because job is not running.");
+            return rob.toResponse();
+        }
+        if (!jobrunner.isStoppable(smartdataurl, collection, storage, id)) {
+            rob.setStatus(Response.Status.CONFLICT);
+            rob.addErrorMessage("Can't stop job >" + id + "< because it is not stoppable.");
             return rob.toResponse();
         }
         rob.add("result", jobrunner.stopJob(smartdataurl, collection, storage, id));
