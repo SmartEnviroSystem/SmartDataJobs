@@ -20,6 +20,7 @@ import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
+import java.util.NoSuchElementException;
 
 @Path("/jobexecution")
 public class JobExecutionResource {
@@ -253,10 +254,14 @@ public class JobExecutionResource {
     @Path("/startPipeline")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "start one pipeline",
-            description = "Starts the start job of the pipeline; its successors follow the pipeline's edges.")
-    @APIResponse(responseCode = "200", description = "Chain started")
+            description = "Starts the start job of the pipeline, its successors follow the pipeline's edges. "
+                    + "The returned chainrunid identifies the run in the log and for /replay.")
+    @APIResponse(responseCode = "200", description = "Pipeline started",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"pipeline\": 1, \"chainrunid\": \"0b9c...\", \"jobs\": [{\"id\": 6, \"executionmode\": \"once\"}]}"))
     @APIResponse(responseCode = "400", description = "id missing")
-    @APIResponse(responseCode = "500", description = "Error message, e.g. the pipeline does not exist")
+    @APIResponse(responseCode = "404", description = "No pipeline with this id")
+    @APIResponse(responseCode = "500", description = "Error message")
     public Response startPipeline(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
             @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
@@ -281,8 +286,12 @@ public class JobExecutionResource {
             storage = "public";
         }
         try {
-            rob.add("jobs", jobrunner.startPipeline(smartdataurl, collection, storage, id));
+            JsonObject run = jobrunner.startPipeline(smartdataurl, collection, storage, id);
+            run.forEach(rob::add);
             rob.setStatus(Response.Status.OK);
+        } catch (NoSuchElementException ex) {
+            rob.setStatus(Response.Status.NOT_FOUND);
+            rob.addErrorMessage(ex.getMessage());
         } catch (JobRunnerException jrex) {
             rob.addException(jrex);
             rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);

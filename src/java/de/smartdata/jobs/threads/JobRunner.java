@@ -34,6 +34,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
+import java.util.NoSuchElementException;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
@@ -389,15 +390,18 @@ public class JobRunner {
         return this.executeJob(smartdataurl, collection, storage, job, acc, preJobInfo, null);
     }
 
-    /** Runs the pipeline from its start job. */
-    public JsonArray startPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
+    /** Runs the pipeline from its start job; the chainrunid identifies the run in the log. */
+    public JsonObject startPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
         try {
             JsonArray pipelines = new SmartDataAccessor(smartdataurl).fetchData(storage, collection + "_pipelines", null, "id,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder());
             if (pipelines.isEmpty()) {
-                throw new JobRunnerException("There is no pipeline >" + chainid + "<.");
+                throw new NoSuchElementException("There is no pipeline >" + chainid + "<.");
             }
             long startjob = pipelines.getJsonObject(0).getJsonNumber("startjob_id").longValue();
-            return this.start(smartdataurl, collection, storage, startjob, null, new ChainRun(chainid).newRootRun());
+            ChainRun chainRun = new ChainRun(chainid);
+            JsonArray jobs = this.start(smartdataurl, collection, storage, startjob, null, chainRun.newRootRun());
+            return Json.createObjectBuilder().add("pipeline", chainid)
+                    .add("chainrunid", chainRun.getChainrunid().toString()).add("jobs", jobs).build();
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
