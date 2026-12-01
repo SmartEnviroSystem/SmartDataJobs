@@ -223,7 +223,7 @@ public class SmartDataAccessor {
                         .collect(Collectors.joining(", "));
 
                 // SQL-Abfrage mit einem Platzhalter für die Tabelle
-                String sql = "SELECT " + cols + " FROM \"" + storage + "\".\"" + collection + "\"";
+                String sql = "SELECT " + cols + " FROM " + qualifiedTable(storage, collection);
                 List<String> conditions = new ArrayList<>();
 
                 if (dateattr != null && start != null && end != null) {
@@ -371,16 +371,13 @@ public class SmartDataAccessor {
                     throw new SmartDataAccessorException("Could not close db connection. Possible memory leak." + ex.getLocalizedMessage());
                 }
             }
-        } else if (con != null) {
-            try {
-                con.close();
-            } catch (SQLException ex) {
-                throw new SmartDataAccessorException("Could not close db connection. Possible memory leak." + ex.getLocalizedMessage());
-            }
-        } else {
-            de.ngi.logging.Logger.log("Skip trying to use local db connection. Filter: " + filter + " found connection: " + con);
         }
+        return fetchDataViaRest(storage, collection, includes, filter, dateattr, start, end, order, limit, result);
+    }
 
+    private JsonArray fetchDataViaRest(String storage, String collection, String includes, String filter,
+            String dateattr, LocalDateTime start, LocalDateTime end, String order, Long limit, JsonObjectBuilder result)
+            throws SmartDataAccessorException {
         result.add("storeMethod", "SmartDataAccessor/REST-API connection");
 
         // Get information about file from SmartData
@@ -409,20 +406,20 @@ public class SmartDataAccessor {
         de.ngi.logging.Logger.log("Try get data over REST API...");
         // Note request URI for documentation
         this.smartdataRequest = webTarget.getUri().toString();
-        Response response = webTarget.request(MediaType.APPLICATION_JSON).get();
-        String responseText = response.readEntity(String.class);
-        if (Response.Status.OK.getStatusCode() == response.getStatus()) {
-            JsonParser parser = Json.createParser(new StringReader(responseText));
-            parser.next();
-            JsonArray records = parser.getObject().getJsonArray("records");
-            if (records == null) {
-                throw new SmartDataAccessorException("Could not get data from >" + webTarget.getUri() + "< retuned no >records<");
+        try (Response response = webTarget.request(MediaType.APPLICATION_JSON).get()) {
+            if (response.getStatus() != Response.Status.OK.getStatusCode()) {
+                throw new SmartDataAccessorException("Could not access >" + webTarget.getUri() + "< returned status: " + response.getStatus());
             }
-            return records;
-        } else if (response.getStatus() == 404) {
-            throw new SmartDataAccessorException("Target >" + webTarget.getUri() + "< was not found.: ");
-        } else {
-            throw new SmartDataAccessorException("Could not access >" + webTarget.getUri() + "< returned status: " + response.getStatus());
+            try (var reader = Json.createReader(new StringReader(response.readEntity(String.class)))) {
+                JsonValue records = reader.readObject().get("records");
+                if (records == JsonValue.NULL) {
+                    return JsonValue.EMPTY_JSON_ARRAY;
+                }
+                if (records instanceof JsonArray array) {
+                    return array;
+                }
+                throw new SmartDataAccessorException("Could not get records from >" + webTarget.getUri() + "<.");
+            }
         }
     }
 
@@ -567,15 +564,50 @@ public class SmartDataAccessor {
         }
     }
 
+    private static String qualifiedTable(String storage, String collection) {
+        return "\"" + storage.replace("\"", "\"\"") + "\".\"" + collection.replace("\"", "\"\"") + "\"";
+    }
+
+    /** Fetch only the most recent independent execution per job, including legacy rows without a chain ID. */
+    public Map<Long, JsonObject> latestStandaloneLogs(String storage, String collection, List<JsonObject> jobs)
+            throws SmartDataAccessorException {
+        Map<Long, JsonObject> logs = new LinkedHashMap<>();
+        String table = collection + "_log";
+        try (Connection con = getConnection()) {
+            if (con != null) {
+                String sql = "SELECT DISTINCT ON (datajob_id) * FROM " + qualifiedTable(storage, table)
+                        + " WHERE chainid IS NULL ORDER BY datajob_id, ts DESC, id DESC";
+                try (PreparedStatement query = con.prepareStatement(sql); ResultSet rows = query.executeQuery()) {
+                    while (rows.next()) {
+                        logs.put(rows.getLong("datajob_id"), resultSetRowToJson(rows));
+                    }
+                }
+                return logs;
+            }
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Could not read the latest standalone logs: " + ex.getLocalizedMessage());
+        }
+
+        for (JsonObject job : jobs) {
+            long id = job.getJsonNumber("id").longValue();
+            JsonArray rows = fetchDataViaRest(storage, table, null, "datajob_id,eq," + id + ";chainid,is",
+                    null, null, null, "ts,DESC", 1L, Json.createObjectBuilder());
+            if (!rows.isEmpty()) {
+                logs.put(id, rows.getJsonObject(0));
+            }
+        }
+        return logs;
+    }
+
     /** Writes the action result and the run metadata to the configured schema. */
-    public void saveRunLog(String storage, JsonObject result, RunRecord run, boolean haserror, boolean wastimeout) throws SmartDataAccessorException {
+    public void saveRunLog(String storage, String collection, JsonObject result, RunRecord run, boolean haserror, boolean wastimeout) throws SmartDataAccessorException {
         de.ngi.logging.Logger.log("saveRunLog()");
         Connection con = this.getConnection();
         if (con == null) {
             de.ngi.logging.Logger.log("Could not save dataset, no connection available.");
             return;
         }
-        String insertQuery = "INSERT INTO " + storage + ".datajobs_log "
+        String insertQuery = "INSERT INTO " + qualifiedTable(storage, collection + "_log") + " "
                 + "(datajob_id, result, iserror, wastimeout, ts, "
                 + "runid, chainrunid, parentrunid, step, runstate, "
                 + "input, inputhash, errorclass, attempt, replayofrunid, "
@@ -648,18 +680,20 @@ public class SmartDataAccessor {
      * Fetches all log rows (runs) of one chain run ordered by step ascending.
      * Used for the replay plan and for chain depth guards.
      *
-     * @param storage Storage holding datajobs_log
+     * @param storage Storage holding the log
+     * @param collection Job definition collection (the log has suffix _log)
      * @param chainrunid Chain run identity
      * @return JsonArray of run records (datajobs_log rows), ordered by step
      * @throws SmartDataAccessorException
      */
-    public JsonArray fetchRunsOfChain(String storage, java.util.UUID chainrunid) throws SmartDataAccessorException {
+    public JsonArray fetchRunsOfChain(String storage, String collection, java.util.UUID chainrunid) throws SmartDataAccessorException {
         de.ngi.logging.Logger.log("fetchRunsOfChain()");
         Connection con = this.getConnection();
         if (con == null) {
             throw new SmartDataAccessorException("Could not fetch runs: no direct database connection available.");
         }
-        String sql = "SELECT * FROM " + storage + ".datajobs_log WHERE chainrunid = ? ORDER BY step ASC, id ASC";
+        String sql = "SELECT * FROM " + qualifiedTable(storage, collection + "_log")
+                + " WHERE chainrunid = ? ORDER BY step ASC, id ASC";
         JsonArrayBuilder runs = Json.createArrayBuilder();
         try (PreparedStatement pstmt = con.prepareStatement(sql)) {
             pstmt.setObject(1, chainrunid);

@@ -258,7 +258,7 @@ public class JobExecutionResource {
             description = "Starts the start job of the pipeline, its successors follow the pipeline's edges. "
                     + "Manual starts always run; timerenabled only switches the pipeline's timer. "
                     + "The returned chainrunid identifies the run in the log and for /replay. "
-                    + "While an earlier pipeline run shares a job with it, the run gets state waiting "
+                    + "While an earlier run belongs to the same pipeline or shares a job, the run gets state waiting "
                     + "and starts once those runs (waitingfor) are done.")
     @APIResponse(responseCode = "200", description = "Pipeline started or waiting",
             content = @Content(mediaType = "application/json",
@@ -430,33 +430,22 @@ public class JobExecutionResource {
     @GET
     @Path("/states")
     @Produces(MediaType.APPLICATION_JSON)
-    @Operation(summary = "states",
-            description = "Lists each job with its latest log. Active schedules report waiting or running. "
-                    + "Other jobs report their last run state, never_started for an empty history, or unknown if unavailable. "
-                    + "With chainrunid only the jobs of that chain run are listed, with their log row of that run.")
-    @APIResponse(
-            responseCode = "200",
-            description = "Job states",
-            content = @Content(
-                    mediaType = "application/json",
-                    example = "{\"jobs\" : [{\"id\" :  1, \"state\" : \"waiting\", \"lastlog\" : []}]}"
-            ))
+    @Operation(summary = "Job and pipeline runtime states",
+            description = "jobs lists independent job states with their latest standalone log. pipelines lists "
+                    + "every pipeline ID with state idle, waiting or running. currentRun is null or contains "
+                    + "the chainrunid and steps (id, runid, step, state, lastlog). A step's lastlog is empty "
+                    + "until that execution is logged. waitingRuns lists queued chainrunids in start order. "
+                    + "Completed pipeline runs can be read from the log collection.")
+    @APIResponse(responseCode = "200", description = "Runtime snapshot",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"jobs\":[{\"id\":8,\"state\":\"never_started\",\"lastlog\":[]}],"
+                            + "\"pipelines\":[{\"chainid\":5,\"state\":\"idle\",\"currentRun\":null,\"waitingRuns\":[]}]}"))
+    @APIResponse(responseCode = "500", description = "Could not read state data")
     public Response states(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
             @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
-            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
-            @Parameter(description = "Optional chain run (uuid), e.g. from startPipeline") @QueryParam("chainrunid") String chainrunid) {
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage) {
         ResponseObjectBuilder rob = new ResponseObjectBuilder();
-        UUID run = null;
-        if (chainrunid != null) {
-            try {
-                run = UUID.fromString(chainrunid);
-            } catch (IllegalArgumentException ex) {
-                rob.setStatus(Response.Status.BAD_REQUEST);
-                rob.addErrorMessage("chainrunid is not a valid uuid.");
-                return rob.toResponse();
-            }
-        }
         if (smartdataurl == null) {
             smartdataurl = "http://localhost:8080/SmartData";
         }
@@ -469,8 +458,13 @@ public class JobExecutionResource {
         if (storage == null) {
             storage = "public";
         }
-        rob.add("jobs", jobrunner.getJobStates(smartdataurl, collection, storage, run));
-        rob.setStatus(Response.Status.OK);
+        try {
+            jobrunner.getStates(smartdataurl, collection, storage).forEach(rob::add);
+            rob.setStatus(Response.Status.OK);
+        } catch (SmartDataAccessorException ex) {
+            rob.addException(ex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
         return rob.toResponse();
     }
 

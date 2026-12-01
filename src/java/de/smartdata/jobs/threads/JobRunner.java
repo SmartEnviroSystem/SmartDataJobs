@@ -103,7 +103,8 @@ public class JobRunner {
         }
 
         boolean conflicts(PipelineRun other) {
-            return inScope(other.smartdataurl, other.collection, other.storage) && !Collections.disjoint(jobs, other.jobs);
+            return inScope(other.smartdataurl, other.collection, other.storage)
+                    && (chainid == other.chainid || !Collections.disjoint(jobs, other.jobs));
         }
     }
 
@@ -782,7 +783,7 @@ public class JobRunner {
         Logger.log();
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
-            acc.saveRunLog(storage, result, run, haserror, wastimeout);
+            acc.saveRunLog(storage, collection, result, run, haserror, wastimeout);
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
@@ -968,7 +969,7 @@ public class JobRunner {
         }
         try {
             SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
-            JsonArray runs = acc.fetchRunsOfChain(storage, chainrunid);
+            JsonArray runs = acc.fetchRunsOfChain(storage, collection, chainrunid);
             int count = 0;
             for (JsonObject run : runs.getValuesAs(JsonObject.class)) {
                 if (run.getJsonNumber("datajob_id") != null && run.getJsonNumber("datajob_id").longValue() == jobid) {
@@ -1117,25 +1118,9 @@ public class JobRunner {
      * @return true if job with id is running, false otherwise
      */
     public boolean jobIsRunning(String smartdataurl, String collection, String storage, Long job_id) {
-        return jobSchedule(smartdataurl, collection, storage, job_id, null) != null;
-    }
-
-    /** Prefer the executing schedule for state reporting when a job also has a waiting timer. */
-    private Schedule jobSchedule(String url, String collection, String storage, Long id, UUID chainrunid) {
         synchronized (pipelineLock) {
-            JobSchedules group = jobSchedules.get(new JobKey(url, collection, storage, id));
-            Schedule waiting = null;
-            if (group != null) {
-                for (Schedule schedule : group.entries) {
-                    if (schedule.running && (chainrunid == null || chainrunid.equals(schedule.current.getChainrunid()))) {
-                        return schedule;
-                    }
-                    if (chainrunid == null && !schedule.future.isDone()) {
-                        waiting = schedule;
-                    }
-                }
-            }
-            return waiting;
+            JobSchedules group = jobSchedules.get(new JobKey(smartdataurl, collection, storage, job_id));
+            return group != null && group.entries.stream().anyMatch(schedule -> schedule.running || !schedule.future.isDone());
         }
     }
 
@@ -1166,81 +1151,31 @@ public class JobRunner {
         return new JobKey(smartdataurl, collection, storage, job_id).displayCode();
     }
 
-    /**
-     * Lists the states of all jobs
-     *
-     * @return JsonArray with one entry for each job
-     */
-    /** States of all jobs, or with a chainrunid only of the jobs in that chain run. */
-    public JsonArray getJobStates(String smartdataurl, String collection, String storage, UUID chainrunid) {
-        JsonArrayBuilder jab = Json.createArrayBuilder();
-        SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
-        JsonArray jobs;
-        try {
-            jobs = acc.fetchData(storage, collection, "id", null, null, null, null, null, null, Json.createObjectBuilder());
-        } catch (SmartDataAccessorException ex) {
-            jab.add(Json.createObjectBuilder().add("error", "Could not fetch jobs: " + JSONFormatter.escapeForJson(ex.getLocalizedMessage())));
-            return jab.build();
-        }
-
-        Map<Long, JsonObject> runRows = new HashMap<>();
-        if (chainrunid != null) {
-            try {
-                // Ordered by step, so the latest row of a job wins.
-                for (JsonObject row : acc.fetchRunsOfChain(storage, chainrunid).getValuesAs(JsonObject.class)) {
-                    runRows.put(row.getJsonNumber("datajob_id").longValue(), row);
+    /** Capture queue admission and job schedules together. Read SmartData after releasing the runner lock. */
+    public JsonObject getStates(String smartdataurl, String collection, String storage) throws SmartDataAccessorException {
+        JobStates states = new JobStates();
+        synchronized (pipelineLock) {
+            for (PipelineRun run : activePipelineRuns) {
+                if (run.inScope(smartdataurl, collection, storage)) {
+                    states.active(run.chainid(), run.chainRun().getChainrunid());
                 }
-            } catch (SmartDataAccessorException ex) {
-                jab.add(Json.createObjectBuilder().add("error", "Could not fetch chain run: " + JSONFormatter.escapeForJson(ex.getLocalizedMessage())));
-                return jab.build();
             }
-        }
-
-        for (JsonObject curJob : jobs.getValuesAs(JsonObject.class)) {
-            JsonObjectBuilder job = Json.createObjectBuilder();
-            long jobid = curJob.getJsonNumber("id").longValue();
-            job.add("id", jobid);
-
-            if (chainrunid != null) {
-                Schedule schedule = jobSchedule(smartdataurl, collection, storage, jobid, chainrunid);
-                RunRecord current = schedule != null && schedule.running ? schedule.current : null;
-                boolean running = current != null && chainrunid.equals(current.getChainrunid());
-                JsonObject row = runRows.get(jobid);
-                if (running || row != null) {
-                    job.add("lastlog", row != null ? Json.createArrayBuilder().add(row) : Json.createArrayBuilder());
-                    job.add("state", running ? "running" : row.getString("runstate", "unknown"));
-                    jab.add(job);
+            for (PipelineRun run : waitingPipelineRuns) {
+                if (run.inScope(smartdataurl, collection, storage)) {
+                    states.waiting(run.chainid(), run.chainRun().getChainrunid());
                 }
-                continue;
             }
-
-            // Get last activity log
-            JsonArray data = null;
-            try {
-                JsonObjectBuilder result = Json.createObjectBuilder();
-                data = acc.fetchData(storage, collection + "_log", null, "datajob_id,eq," + jobid, "ts", null, null, "ts,DESC", 1L, result);
-                job.add("lastlog", data);
-            } catch (SmartDataAccessorException ex) {
-                job.add("error", "Could not fetch last activity: " + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
-            }
-
-            // Get actual state, idle jobs report their last run
-            Schedule schedule = jobSchedule(smartdataurl, collection, storage, jobid, null);
-            if (schedule != null && schedule.running) {
-                job.add("state", "running");
-            } else if (schedule != null && !schedule.future.isDone()) {
-                job.add("state", "waiting");
-            } else if (data == null) {
-                job.add("state", "unknown");
-            } else if (data.isEmpty()) {
-                job.add("state", "never_started");
-            } else {
-                job.add("state", data.getJsonObject(0).getString("runstate", "unknown"));
-            }
-            jab.add(job);
+            jobSchedules.forEach((key, group) -> {
+                if (key.url().equals(smartdataurl) && key.collection().equals(collection) && key.storage().equals(storage)) {
+                    for (Schedule schedule : group.entries) {
+                        if (schedule.running || !schedule.future.isDone()) {
+                            states.scheduled(schedule.current, schedule.running);
+                        }
+                    }
+                }
+            });
         }
-
-        return jab.build();
+        return states.toJson(new SmartDataAccessor(smartdataurl), storage, collection);
     }
 
     public JsonObject setActiveOfJob(String smartdataurl, String collection, String storage, Long job_id, boolean active) {
@@ -1264,7 +1199,7 @@ public class JobRunner {
     public JsonObject replayPlan(String smartdataurl, String collection, String storage, UUID chainrunid, UUID fromrunid) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
-            JsonArray runs = acc.fetchRunsOfChain(storage, chainrunid);
+            JsonArray runs = acc.fetchRunsOfChain(storage, collection, chainrunid);
             return buildReplayPlan(acc, storage, collection, chainrunid, fromrunid, runs, Instant.now());
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
