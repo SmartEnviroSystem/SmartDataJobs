@@ -1,5 +1,6 @@
 package de.smartdata.jobs.actions;
 
+import de.smartdata.jobs.data.RunRecord;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonArrayBuilder;
@@ -18,6 +19,7 @@ public abstract class Action implements Callable<JsonObject> {
 
     private Long id;
     private JsonObject preJobsInfo;
+    private RunRecord run;
 
     public Long getId() {
         return id;
@@ -33,6 +35,15 @@ public abstract class Action implements Callable<JsonObject> {
 
     public void setPreJobsInfo(JsonObject preJobsInfo) {
         this.preJobsInfo = preJobsInfo;
+    }
+
+    /** The current run; getRun().getChainRun() gives the chain run it belongs to. */
+    protected RunRecord getRun() {
+        return run;
+    }
+
+    public void setRun(RunRecord run) {
+        this.run = run;
     }
 
     /**

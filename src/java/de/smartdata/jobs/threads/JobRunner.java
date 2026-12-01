@@ -1,6 +1,7 @@
 package de.smartdata.jobs.threads;
 
 import de.smartdata.jobs.actions.*;
+import de.smartdata.jobs.data.ChainRun;
 import de.smartdata.jobs.data.SmartDataAccessor;
 import de.smartdata.jobs.data.SmartDataAccessorException;
 import de.smartdata.jobs.data.RunRecord;
@@ -51,7 +52,9 @@ import java.util.concurrent.TimeUnit;
  *   known before the log row exists and child runs can reference it.
  * - chainrunid: the logical chain traversal. A root execution (schedule tick
  *   or manual start) opens its own chain run: chainrunid = runid. Successor
- *   jobs inherit the chainrunid of their parent run.
+ *   jobs inherit the chainrunid of their parent run (see {@link ChainRun}).
+ * - chainid: the chain definition the chain run follows; a successor only
+ *   takes edges of this chain. null = the job runs outside any chain.
  * - parentrunid: the run that triggered this one (null for root runs).
  * - step: position in the chain run (root = 0, successors = parent step + 1).
  *
@@ -243,7 +246,7 @@ public class JobRunner {
 
         // Open run record when not called from a chain
         if (run == null) {
-            run = this.newRootRun();
+            run = new ChainRun(null).newRootRun();
         }
         final RunRecord runRecord = run;
 
@@ -383,20 +386,28 @@ public class JobRunner {
         return this.executeJob(smartdataurl, collection, storage, job, acc, preJobInfo, null);
     }
 
-    /**
-     * Opens a new root run: fresh runid that is also the chainrunid, no
-     * parent, step 0.
-     *
-     * @return Freshly initialised run record
-     */
-    private RunRecord newRootRun() {
-        RunRecord run = new RunRecord();
-        UUID runid = UUID.randomUUID();
-        run.setRunid(runid);
-        run.setChainrunid(runid);
-        run.setParentrunid(null);
-        run.setStep(0);
-        return run;
+    /** The chain a direct start of the job runs: the one chain it begins, else none. */
+    private Integer rootChainOf(String smartdataurl, String collection, String storage, long jobid) {
+        try {
+            SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+            Set<Integer> begins = new HashSet<>();
+            for (JsonObject edge : acc.fetchData(storage, collection + "_chain", null, "pre_job_id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
+                begins.add(chainidOf(edge));
+            }
+            for (JsonObject edge : acc.fetchData(storage, collection + "_chain", null, "post_job_id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
+                if (edge.getJsonNumber("pre_job_id").longValue() != jobid) {
+                    begins.remove(chainidOf(edge));
+                }
+            }
+            begins.remove(null);
+            if (begins.size() > 1) {
+                Logger.log("Job >" + jobid + "< begins the chains " + begins + " and runs without a chain.");
+            }
+            return begins.size() == 1 ? begins.iterator().next() : null;
+        } catch (SmartDataAccessorException ex) {
+            Logger.log("Could not determine the chain of job >" + jobid + "<: " + ex.getLocalizedMessage());
+            return null;
+        }
     }
 
     /**
@@ -508,12 +519,11 @@ public class JobRunner {
         }
         Long pre_job_id = pre_job_id_json.longValue();
 
-        // The chain run continues into successors: a successor inherits the
-        // chainrunid and becomes parent-linked to the triggering run.
-        UUID chainrunid = parentrun != null ? parentrun.getChainrunid() : null;
-        UUID parentrunid = parentrun != null ? parentrun.getRunid() : null;
-        int parentStep = parentrun != null ? parentrun.getStep() : 0;
-        Integer runChain = parentrun != null ? parentrun.getChainid() : null;
+        // A run outside any chain starts no successors.
+        if (parentrun == null || parentrun.getChainid() == null) {
+            return results;
+        }
+        UUID parentrunid = parentrun.getRunid();
 
         // Get job chain for job
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
@@ -524,13 +534,7 @@ public class JobRunner {
             for (int i = 0; i < chainedjobs.size(); i++) {
                 JsonObject jobparam = chainedjobs.getJsonObject(i);
                 Long post_job_id = jobparam.getJsonNumber("post_job_id").longValue();
-                Integer edgeChain = chainidOf(jobparam);
-                if (edgeChain == null) {
-                    results.add("Did not execute chained job >" + post_job_id + "< because the chain edge has no chainid.");
-                    continue;
-                }
-                // A root run enters every chain, a successor stays in its own.
-                if (runChain != null && !runChain.equals(edgeChain)) {
+                if (!parentrun.getChainid().equals(chainidOf(jobparam))) {
                     continue;
                 }
                 if (!jobparam.getBoolean("active")) {
@@ -576,7 +580,7 @@ public class JobRunner {
                             continue;
                         }
                         Logger.log("Starting chained job >" + post_job_id + "< because of checkkey and statechange");
-                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, chainrunid, parentrunid, parentStep, jobparam, results);
+                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, parentrun, jobparam, results);
                     } else {
                         Logger.log("Did not start chained job >" + post_job_id + "< because result >" + checkkey + "< has not expected value >" + checkvalue + "< but >" + resultValue.toString() + "<.");
                         results.add("Did not execute chained job >" + post_job_id + "< because result >" + checkkey + "< has not expected value >" + checkvalue + "< but >" + resultValue.toString() + "<.");
@@ -586,7 +590,7 @@ public class JobRunner {
                     // Check if state has changed
                     if (this.checkChanged(smartdataurl, collection, storage, checkchanged, jobinfo, parentrunid)) {
                         Logger.log("Starting chained job >" + post_job_id + "< because of statechange");
-                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, chainrunid, parentrunid, parentStep, jobparam, results);
+                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, parentrun, jobparam, results);
                     } else {
                         Logger.log("Did not execute chained job >" + post_job_id + "< because result >" + checkchanged + "< has not changed.");
                         results.add("Did not execute chained job >" + post_job_id + "< because result >" + checkchanged + "< has not changed.");
@@ -594,11 +598,11 @@ public class JobRunner {
                 } else {
                     if (forceStartOnError) {
                         Logger.log("Starting chained job >" + post_job_id + "< because onerror=run (predecessor failed).");
-                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, chainrunid, parentrunid, parentStep, jobparam, results);
+                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, parentrun, jobparam, results);
                         results.add("Executed chained job >" + post_job_id + "< because onerror=run overrides the condition after a predecessor failure.");
                     } else {
                         Logger.log("Starting chained job >" + post_job_id + "< without dependency in checkkey and statechange");
-                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, chainrunid, parentrunid, parentStep, jobparam, results);
+                        this.startSuccessor(smartdataurl, collection, storage, post_job_id, jobinfo, parentrun, jobparam, results);
                         results.add("Executed chained job >" + post_job_id + "< because there is no condition configured.");
                     }
                 }
@@ -611,7 +615,7 @@ public class JobRunner {
         return results;
     }
 
-    private void startSuccessor(String smartdataurl, String collection, String storage, long post_job_id, JsonObject jobinfo, UUID chainrunid, UUID parentrunid, int parentStep, JsonObject chainEdge, JsonArrayBuilder results) throws JobRunnerException {
+    private void startSuccessor(String smartdataurl, String collection, String storage, long post_job_id, JsonObject jobinfo, RunRecord parentrun, JsonObject chainEdge, JsonArrayBuilder results) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
             JsonObjectBuilder fetchResult = Json.createObjectBuilder();
@@ -622,21 +626,14 @@ public class JobRunner {
             }
             JsonObject postjob = postjobs.getJsonObject(0);
             int maxchaindepth = postjob.getInt("maxchaindepth", 0);
-            if (maxchaindepth > 0 && parentStep + 1 > maxchaindepth) {
-                Logger.log("Did not start chained job >" + post_job_id + "< because chain depth >" + (parentStep + 1) + "< exceeds maxchaindepth >" + maxchaindepth + "< of the job.");
+            if (maxchaindepth > 0 && parentrun.getStep() + 1 > maxchaindepth) {
+                Logger.log("Did not start chained job >" + post_job_id + "< because chain depth >" + (parentrun.getStep() + 1) + "< exceeds maxchaindepth >" + maxchaindepth + "< of the job.");
                 results.add("Did not execute chained job >" + post_job_id + "< because the maximum chain depth >" + maxchaindepth + "< would be exceeded.");
                 return;
             }
 
-            RunRecord successorRun = new RunRecord();
-            UUID runid = UUID.randomUUID();
-            successorRun.setRunid(runid);
-            successorRun.setChainrunid(chainrunid);
-            successorRun.setChainid(chainidOf(chainEdge));
-            successorRun.setParentrunid(parentrunid);
-            successorRun.setStep(parentStep + 1);
-
-            successorRun.setAttempt(this.countAttempts(smartdataurl, collection, storage, post_job_id, chainrunid) + 1);
+            RunRecord successorRun = parentrun.getChainRun().newRun(parentrun);
+            successorRun.setAttempt(this.countAttempts(smartdataurl, collection, storage, post_job_id, parentrun.getChainrunid()) + 1);
 
             JsonObject preJobInfo = jobinfo;
             if (chainEdge != null && !chainEdge.getBoolean("propagateinput", true)) {
@@ -816,7 +813,7 @@ public class JobRunner {
             JsonObject stoplog = Json.createObjectBuilder()
                     .add("state", "stopped")
                     .add("statemsg", "Job execution was stopped.").build();
-            RunRecord stoplogRun = run != null ? run : this.newRootRun();
+            RunRecord stoplogRun = run != null ? run : new ChainRun(null).newRootRun();
             stoplogRun.setRunstate("stopped");
             try {
                 saveResultLog(smartdataurl, collection, storage, job_id, stoplog, stoplogRun, false, false);
@@ -1209,7 +1206,7 @@ public class JobRunner {
         if (run != null && run.getParentrunid() != null) {
             currun = schedule.repeating ? run.nextRun() : run;
         } else {
-            currun = this.newRootRun();
+            currun = new ChainRun(rootChainOf(smartdataurl, collection, storage, jobid)).newRootRun();
             if (run != null) {
                 currun.setInput(run.getInput());
                 currun.setInputhash(run.getInputhash());
@@ -1229,6 +1226,7 @@ public class JobRunner {
             long startTime = System.currentTimeMillis();
             JsonObject result;
             try {
+                jobsaction.setRun(currun);
                 result = jobsaction.call();
             } catch (Exception actionEx) {
                 // The action threw instead of returning a result object.

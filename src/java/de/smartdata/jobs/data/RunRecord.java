@@ -18,9 +18,8 @@ import java.util.UUID;
  */
 public class RunRecord {
 
-    private UUID runid;
-    private UUID chainrunid;
-    private Integer chainid;
+    private final ChainRun chainRun;
+    private final UUID runid;
     private UUID parentrunid;
     private int step = 0;
     private String runstate;
@@ -34,20 +33,25 @@ public class RunRecord {
     private long durationms = -1;
     private UUID inputfromrunid;
 
+    RunRecord(ChainRun chainRun, UUID runid) {
+        this.chainRun = chainRun;
+        this.runid = runid;
+    }
+
+    public ChainRun getChainRun() {
+        return chainRun;
+    }
+
     public UUID getRunid() {
         return runid;
     }
 
-    public void setRunid(UUID runid) {
-        this.runid = runid;
-    }
-
     public UUID getChainrunid() {
-        return chainrunid;
+        return chainRun.getChainrunid();
     }
 
-    public void setChainrunid(UUID chainrunid) {
-        this.chainrunid = chainrunid;
+    public Integer getChainid() {
+        return chainRun.getChainid();
     }
 
     public UUID getParentrunid() {
@@ -157,21 +161,9 @@ public class RunRecord {
         this.inputfromrunid = inputfromrunid;
     }
 
-    /** The chain whose edges this run follows; null for a root run. */
-    public Integer getChainid() {
-        return chainid;
-    }
-
-    public void setChainid(Integer chainid) {
-        this.chainid = chainid;
-    }
-
     /** A new run with the same lineage and input. */
     public RunRecord nextRun() {
-        RunRecord next = new RunRecord();
-        next.runid = UUID.randomUUID();
-        next.chainrunid = chainrunid;
-        next.chainid = chainid;
+        RunRecord next = chainRun.add(UUID.randomUUID());
         next.parentrunid = parentrunid;
         next.step = step;
         next.attempt = attempt;
