@@ -1189,16 +1189,11 @@ public class JobRunner {
         Logger.log("Now running runnableTask for job >" + jobid + "<");
         String jobCode = this.getJobCode(smartdataurl, collection, storage, jobid);
 
-        // Every invocation needs its own run identity. The record handed
-        // over from executeJob describes the *scheduling*; a repeating
-        // schedule reuses the runnable, and per replay-fields.md 8 (Q1)
-        // every tick is its own chain run. So a record without parent lineage
-        // is only used as the template: each invocation mints a fresh root
-        // run and carries over the input snapshot. A successor run
-        // (parentrunid set) is executed exactly once with its given identity.
+        // Each execution gets its own runid. A root tick starts a new chain run,
+        // a successor keeps its lineage (a repeating one gets a new runid per tick).
         final RunRecord currun;
         if (run != null && run.getParentrunid() != null) {
-            currun = run;
+            currun = schedule.repeating ? run.nextRun() : run;
         } else {
             currun = this.newRootRun();
             if (run != null) {

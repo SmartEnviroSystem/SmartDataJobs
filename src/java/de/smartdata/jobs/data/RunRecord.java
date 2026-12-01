@@ -155,4 +155,18 @@ public class RunRecord {
     public void setInputfromrunid(UUID inputfromrunid) {
         this.inputfromrunid = inputfromrunid;
     }
+
+    /** A new run with the same lineage and input. */
+    public RunRecord nextRun() {
+        RunRecord next = new RunRecord();
+        next.runid = UUID.randomUUID();
+        next.chainrunid = chainrunid;
+        next.parentrunid = parentrunid;
+        next.step = step;
+        next.attempt = attempt;
+        next.input = input;
+        next.inputhash = inputhash;
+        next.inputfromrunid = inputfromrunid;
+        return next;
+    }
 }
