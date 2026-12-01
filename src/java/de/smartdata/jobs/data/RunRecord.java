@@ -50,7 +50,7 @@ public class RunRecord {
         return chainRun.getChainrunid();
     }
 
-    public Integer getChainid() {
+    public Long getChainid() {
         return chainRun.getChainid();
     }
 

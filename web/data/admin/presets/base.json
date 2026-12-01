@@ -12,6 +12,12 @@
                     "fromName": "datajobs"
                 },
                 {
+                    "name": "datajobs_pipelines",
+                    "type": "rest",
+                    "method": "defs",
+                    "fromName": "datajobs_pipelines"
+                },
+                {
                     "name": "datajobs_chain",
                     "type": "rest",
                     "method": "defs",
@@ -227,7 +233,7 @@
                             },
                             {
                                 "name": "chainid",
-                                "type": "int4"
+                                "type": "int8"
                             },
                             {
                                 "name": "durationms",
@@ -276,6 +282,43 @@
                                 "isNullable": false,
                                 "name": "type",
                                 "type": "varchar(255)"
+                            }
+                        ]
+                    }
+                },
+                {
+                    "name": "datajobs_pipelines",
+                    "fromName": "datajobs_pipelines",
+                    "method": "cdefs",
+                    "body": {
+                        "name": "datajobs_pipelines",
+                        "attributes": [
+                            {
+                                "isIdentity": true,
+                                "isAutoIncrement": true,
+                                "isNullable": false,
+                                "name": "id",
+                                "type": "bigserial"
+                            },
+                            {
+                                "isNullable": false,
+                                "name": "name",
+                                "type": "varchar"
+                            },
+                            {
+                                "name": "desc",
+                                "type": "varchar"
+                            },
+                            {
+                                "isNullable": false,
+                                "name": "startjob_id",
+                                "type": "int8",
+                                "refName": "datajobs_pipelines_datajobs_fk_startjob",
+                                "refAttribute": "id",
+                                "refCollection": "datajobs",
+                                "refStorage": "smartmonitoring",
+                                "refOnDelete": "CASCADE",
+                                "refOnUpdate": "CASCADE"
                             }
                         ]
                     }
@@ -368,7 +411,13 @@
                             },
                             {
                                 "name": "chainid",
-                                "type": "int4"
+                                "type": "int8",
+                                "refName": "datajobs_chain_datajobs_pipelines_fk",
+                                "refAttribute": "id",
+                                "refCollection": "datajobs_pipelines",
+                                "refStorage": "smartmonitoring",
+                                "refOnDelete": "CASCADE",
+                                "refOnUpdate": "CASCADE"
                             }
                         ]
                     }
@@ -733,6 +782,25 @@
                             "stop": null,
                             "repeatsecs": null,
                             "priority": 0
+                        }
+                    ]
+                },
+                {
+                    "name": "datajobs_pipelines",
+                    "fromName": "datajobs_pipelines",
+                    "method": "create",
+                    "body": [
+                        {
+                            "id": 1,
+                            "name": "Aggregate and store sensor data",
+                            "desc": "Aggregates the local sensor readings and writes them to the local database.",
+                            "startjob_id": 6
+                        },
+                        {
+                            "id": 2,
+                            "name": "Synchronise with HSBI",
+                            "desc": "When the HSBI server is reachable, sends the local sensor data and confirms the synchronisation.",
+                            "startjob_id": 8
                         }
                     ]
                 },

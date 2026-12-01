@@ -8,15 +8,15 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * One execution of a chain (pipeline) and its job runs.
  *
  * chainrunid identifies this execution, chainid the chain definition
- * (datajobs_chain.chainid, null for a job run outside any chain).
+ * (datajobs_pipelines.id, null for a job run outside any pipeline).
  */
 public class ChainRun {
 
     private final UUID chainrunid = UUID.randomUUID();
-    private final Integer chainid;
+    private final Long chainid;
     private final List<RunRecord> runs = new CopyOnWriteArrayList<>();
 
-    public ChainRun(Integer chainid) {
+    public ChainRun(Long chainid) {
         this.chainid = chainid;
     }
 
@@ -24,7 +24,7 @@ public class ChainRun {
         return chainrunid;
     }
 
-    public Integer getChainid() {
+    public Long getChainid() {
         return chainid;
     }
 

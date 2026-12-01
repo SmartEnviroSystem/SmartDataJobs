@@ -162,7 +162,10 @@ public class JobRunner {
                     continue;
                 }
 
-                JsonObject jobinfo = this.executeJob(smartdataurl, collection, storage, job, acc, null);
+                // A job's own timer runs the chain it begins.
+                long jobid = job.getJsonNumber("id").longValue();
+                RunRecord template = new ChainRun(rootChainOf(smartdataurl, collection, storage, jobid)).newRootRun();
+                JsonObject jobinfo = this.executeJob(smartdataurl, collection, storage, job, acc, null, template);
                 if (jobinfo.containsKey("result")) {
                     this.startJobChain(smartdataurl, collection, storage, jobinfo);
                 }
@@ -386,26 +389,32 @@ public class JobRunner {
         return this.executeJob(smartdataurl, collection, storage, job, acc, preJobInfo, null);
     }
 
-    /** The chain a direct start of the job runs: the one chain it begins, else none. */
-    private Integer rootChainOf(String smartdataurl, String collection, String storage, long jobid) {
+    /** Runs the pipeline from its start job. */
+    public JsonArray startPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
         try {
-            SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
-            Set<Integer> begins = new HashSet<>();
-            for (JsonObject edge : acc.fetchData(storage, collection + "_chain", null, "pre_job_id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
-                begins.add(chainidOf(edge));
+            JsonArray pipelines = new SmartDataAccessor(smartdataurl).fetchData(storage, collection + "_pipelines", null, "id,eq," + chainid, null, null, null, null, null, Json.createObjectBuilder());
+            if (pipelines.isEmpty()) {
+                throw new JobRunnerException("There is no pipeline >" + chainid + "<.");
             }
-            for (JsonObject edge : acc.fetchData(storage, collection + "_chain", null, "post_job_id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
-                if (edge.getJsonNumber("pre_job_id").longValue() != jobid) {
-                    begins.remove(chainidOf(edge));
-                }
-            }
-            begins.remove(null);
-            if (begins.size() > 1) {
-                Logger.log("Job >" + jobid + "< begins the chains " + begins + " and runs without a chain.");
-            }
-            return begins.size() == 1 ? begins.iterator().next() : null;
+            long startjob = pipelines.getJsonObject(0).getJsonNumber("startjob_id").longValue();
+            return this.start(smartdataurl, collection, storage, startjob, null, new ChainRun(chainid).newRootRun());
         } catch (SmartDataAccessorException ex) {
-            Logger.log("Could not determine the chain of job >" + jobid + "<: " + ex.getLocalizedMessage());
+            JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
+            jrex.initCause(ex);
+            throw jrex;
+        }
+    }
+
+    /** The pipeline a job's own timer runs: the one it starts, else none. */
+    private Long rootChainOf(String smartdataurl, String collection, String storage, long jobid) {
+        try {
+            JsonArray pipelines = new SmartDataAccessor(smartdataurl).fetchData(storage, collection + "_pipelines", null, "startjob_id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder());
+            if (pipelines.size() > 1) {
+                Logger.log("Job >" + jobid + "< starts " + pipelines.size() + " pipelines and runs without one.");
+            }
+            return pipelines.size() == 1 ? pipelines.getJsonObject(0).getJsonNumber("id").longValue() : null;
+        } catch (SmartDataAccessorException ex) {
+            Logger.log("Could not determine the pipeline of job >" + jobid + "<: " + ex.getLocalizedMessage());
             return null;
         }
     }
@@ -1206,7 +1215,7 @@ public class JobRunner {
         if (run != null && run.getParentrunid() != null) {
             currun = schedule.repeating ? run.nextRun() : run;
         } else {
-            currun = new ChainRun(rootChainOf(smartdataurl, collection, storage, jobid)).newRootRun();
+            currun = new ChainRun(run != null ? run.getChainid() : null).newRootRun();
             if (run != null) {
                 currun.setInput(run.getInput());
                 currun.setInputhash(run.getInputhash());
@@ -1315,27 +1324,27 @@ public class JobRunner {
         }
     }
 
-    /** Compares the text column checkvalue by the JSON type of the result value. */
-    private static Integer chainidOf(JsonObject edge) {
-        return edge.get("chainid") instanceof JsonNumber id ? id.intValue() : null;
+    private static Long chainidOf(JsonObject edge) {
+        return edge.get("chainid") instanceof JsonNumber id ? id.longValue() : null;
     }
 
-    /** Gives each linear chain of edges without chainid a new chainid; shared or branched jobs need one by hand. */
+    /** Creates a pipeline for each linear group of edges without one; branched or shared edges need one by hand. */
     private void assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
         JsonArray edges = acc.fetchData(storage, collection + "_chain", null, null, null, null, null, null, null, Json.createObjectBuilder());
+        // Ids are set here: preset pipelines are inserted with fixed ids and do not advance the sequence.
+        long next = 1;
+        for (JsonObject pipeline : acc.fetchData(storage, collection + "_pipelines", null, null, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
+            next = Math.max(next, pipeline.getJsonNumber("id").longValue() + 1);
+        }
         Map<Long, Integer> outgoing = new HashMap<>();
         Map<Long, Integer> incoming = new HashMap<>();
         Map<Long, Long> parent = new HashMap<>();
-        int next = 1;
         for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
             long pre = edge.getJsonNumber("pre_job_id").longValue();
             long post = edge.getJsonNumber("post_job_id").longValue();
             outgoing.merge(pre, 1, Integer::sum);
             incoming.merge(post, 1, Integer::sum);
-            Integer chainid = chainidOf(edge);
-            if (chainid != null) {
-                next = Math.max(next, chainid + 1);
-            } else if (find(parent, pre) != find(parent, post)) {
+            if (chainidOf(edge) == null && find(parent, pre) != find(parent, post)) {
                 parent.put(find(parent, pre), find(parent, post));
             }
         }
@@ -1347,18 +1356,22 @@ public class JobRunner {
             }
         }
         for (List<JsonObject> chain : unassigned.values()) {
+            Set<Long> first = new HashSet<>();
             Set<Long> jobs = new HashSet<>();
-            chain.forEach(edge -> {
-                jobs.add(edge.getJsonNumber("pre_job_id").longValue());
-                jobs.add(edge.getJsonNumber("post_job_id").longValue());
-            });
-            boolean linear = chain.size() == jobs.size() - 1
+            chain.forEach(edge -> first.add(edge.getJsonNumber("pre_job_id").longValue()));
+            chain.forEach(edge -> jobs.add(edge.getJsonNumber("post_job_id").longValue()));
+            first.removeAll(jobs);
+            jobs.addAll(first);
+            boolean linear = first.size() == 1 && chain.size() == jobs.size() - 1
                     && jobs.stream().allMatch(job -> outgoing.getOrDefault(job, 0) <= 1 && incoming.getOrDefault(job, 0) <= 1);
             if (!linear) {
                 Logger.log("Chain edges " + chain.stream().map(edge -> edge.get("id").toString()).toList()
-                        + " need a chainid: they branch, loop or share a job with another chain.");
+                        + " need a pipeline: they branch, loop or share a job with another pipeline.");
                 continue;
             }
+            long startjob = first.iterator().next();
+            acc.saveData(storage, collection + "_pipelines", Json.createObjectBuilder().add("id", next)
+                    .add("name", "Pipeline from job " + startjob).add("startjob_id", startjob).build(), Json.createObjectBuilder());
             for (JsonObject edge : chain) {
                 acc.updateData(collection + "_chain", storage, Json.createObjectBuilder()
                         .add("id", edge.get("id")).add("chainid", next).build());
@@ -1372,6 +1385,7 @@ public class JobRunner {
         return up == null ? job : find(parent, up);
     }
 
+    /** Compares the text column checkvalue by the JSON type of the result value. */
     static boolean matchesCheckValue(JsonValue actual, String expected) {
         if (actual == null || expected == null) {
             return false;

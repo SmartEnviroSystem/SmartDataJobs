@@ -250,6 +250,47 @@ public class JobExecutionResource {
     }
 
     @GET
+    @Path("/startPipeline")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "start one pipeline",
+            description = "Starts the start job of the pipeline; its successors follow the pipeline's edges.")
+    @APIResponse(responseCode = "200", description = "Chain started")
+    @APIResponse(responseCode = "400", description = "id missing")
+    @APIResponse(responseCode = "500", description = "Error message, e.g. the pipeline does not exist")
+    public Response startPipeline(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Pipeline id (datajobs_pipelines.id)", required = true) @QueryParam("id") Long id) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (id == null) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter id is required.");
+            return rob.toResponseStream();
+        }
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        try {
+            rob.add("jobs", jobrunner.startPipeline(smartdataurl, collection, storage, id));
+            rob.setStatus(Response.Status.OK);
+        } catch (JobRunnerException jrex) {
+            rob.addException(jrex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponseStream();
+    }
+
+    @GET
     @Path("/stop")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "stop one job",
