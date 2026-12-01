@@ -18,6 +18,15 @@ public class ChainRun {
     private final List<RunRecord> runs = new CopyOnWriteArrayList<>();
     private final AtomicInteger open = new AtomicInteger();
     private volatile Runnable onDone;
+    private volatile boolean stopped;
+
+    public void stop() {
+        stopped = true;
+    }
+
+    public boolean isStopped() {
+        return stopped;
+    }
 
     public ChainRun(Long chainid) {
         this.chainid = chainid;
