@@ -255,6 +255,7 @@ public class JobExecutionResource {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "start one pipeline",
             description = "Starts the start job of the pipeline, its successors follow the pipeline's edges. "
+                    + "Manual starts always run; timerenabled only switches the pipeline's timer. "
                     + "The returned chainrunid identifies the run in the log and for /replay.")
     @APIResponse(responseCode = "200", description = "Pipeline started",
             content = @Content(mediaType = "application/json",

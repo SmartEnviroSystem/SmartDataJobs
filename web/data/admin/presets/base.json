@@ -310,7 +310,7 @@
                                 "type": "varchar"
                             },
                             {
-                                "name": "active",
+                                "name": "timerenabled",
                                 "type": "bool"
                             },
                             {
@@ -810,7 +810,7 @@
                             "id": 1,
                             "name": "Aggregate and store sensor data",
                             "desc": "Aggregates the local sensor readings and writes them to the local database.",
-                            "active": false,
+                            "timerenabled": false,
                             "start": "2025-07-01T08:00:00.507Z",
                             "repeatsecs": 45,
                             "priority": 0,
@@ -820,7 +820,7 @@
                             "id": 2,
                             "name": "Synchronise with HSBI",
                             "desc": "When the HSBI server is reachable, sends the local sensor data and confirms the synchronisation.",
-                            "active": false,
+                            "timerenabled": false,
                             "start": "2025-07-01T08:00:00.507Z",
                             "repeatsecs": 65,
                             "priority": 0,

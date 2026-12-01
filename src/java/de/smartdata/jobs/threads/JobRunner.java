@@ -409,10 +409,10 @@ public class JobRunner {
         }
     }
 
-    /** Schedules the timers of active pipelines; each tick starts the pipeline. */
+    /** Schedules the pipelines with timerenabled; each tick starts the pipeline. */
     private void schedulePipelines(String smartdataurl, String collection, String storage, SmartDataAccessor acc) throws SmartDataAccessorException {
         for (JsonObject pipeline : acc.fetchData(storage, collection + "_pipelines", null, null, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
-            if (!pipeline.getBoolean("active", false)) {
+            if (!pipeline.getBoolean("timerenabled", false)) {
                 continue;
             }
             long id = pipeline.getJsonNumber("id").longValue();
@@ -1404,7 +1404,8 @@ public class JobRunner {
             JsonObject job = acc.fetchData(storage, collection, null, "id,eq," + startjob, null, null, null, null, null, Json.createObjectBuilder()).getJsonObject(0);
             JsonObjectBuilder pipeline = Json.createObjectBuilder().add("id", next)
                     .add("name", job.getString("name", "Pipeline from job " + startjob)).add("startjob_id", startjob);
-            for (String key : List.of("active", "repeatsecs", "priority")) {
+            pipeline.add("timerenabled", job.getBoolean("active", false));
+            for (String key : List.of("repeatsecs", "priority")) {
                 if (job.containsKey(key) && !job.isNull(key)) {
                     pipeline.add(key, job.get(key));
                 }
