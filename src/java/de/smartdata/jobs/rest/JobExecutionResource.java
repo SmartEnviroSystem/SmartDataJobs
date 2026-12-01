@@ -715,20 +715,21 @@ public class JobExecutionResource {
     @Path("/startOnce")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startOnce",
-            description = "Activates and starts the job with the given id, "
-            + "then stops and deactivates it. Combines /activateAndStart and /deactivateAndStop in a single call.")
+            description = "Runs the job with the given id once now, whether it is active or not. "
+            + "A waiting timer keeps its schedule. The job definition stays unchanged.")
     @APIResponse(
             responseCode = "200",
-            description = "Job executed once and deactivated",
+            description = "One execution accepted",
             content = @Content(
                     mediaType = "application/json",
-                    example = "{\"result\": \"Job >1< executed once and deactivated.\"}"
+                    example = "{\"job\": {\"id\": 1, \"runid\": \"b902579b-dcbd-4233-9695-57b86c2e0487\", \"executionmode\": \"once\"}}"
             ))
     @APIResponse(
             responseCode = "400",
-            description = "Job is already running",
+            description = "Missing job identifier, invalid job configuration or job already running",
             content = @Content(mediaType = "application/json",
                     example = "{\"errors\": [\"Can't start job >1< because job is already running.\"]}"))
+    @APIResponse(responseCode = "404", description = "No such job")
     @APIResponse(
             responseCode = "500",
             description = "Error message",
@@ -740,10 +741,19 @@ public class JobExecutionResource {
             @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
             @Parameter(description = "Jobs id") @QueryParam("id") Long id,
             @Parameter(description = "Jobs name") @QueryParam("name") String name) {
-
         ResponseObjectBuilder rob = new ResponseObjectBuilder();
-
-        // Resolve name -> id once so both subsequent calls use the numeric id
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
         if (name != null) {
             try {
                 Long foundId = getIdByName(smartdataurl, storage, collection, name);
@@ -760,21 +770,24 @@ public class JobExecutionResource {
                 return rob.toResponse();
             }
         }
-
-        // Step 1: activate and start the job (synchronous - returns after job has finished)
-        Response startResponse = activateAndStart(smartdataurl, collection, storage, id, null);
-        if (startResponse.getStatus() >= 400) {
-            return startResponse;
+        if (id == null) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter id or name is required.");
+            return rob.toResponse();
         }
-
-        // Step 2: stop and deactivate the job
-        Response stopResponse = deactivateAndStop(smartdataurl, collection, storage, id, null);
-        if (stopResponse.getStatus() >= 500) {
-            return stopResponse;
+        try {
+            rob.add("job", jobrunner.startOnce(smartdataurl, collection, storage, id));
+            rob.setStatus(Response.Status.OK);
+        } catch (NoSuchElementException ex) {
+            rob.setStatus(Response.Status.NOT_FOUND);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (JobRunnerException jrex) {
+            rob.addException(jrex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
         }
-
-        rob.add("result", "Job >" + id + "< executed once and deactivated.");
-        rob.setStatus(Response.Status.OK);
         return rob.toResponse();
     }
 
