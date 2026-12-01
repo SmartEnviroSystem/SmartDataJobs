@@ -262,6 +262,7 @@ public class JobExecutionResource {
                     example = "{\"pipeline\": 1, \"chainrunid\": \"0b9c...\", \"jobs\": [{\"id\": 6, \"executionmode\": \"once\"}]}"))
     @APIResponse(responseCode = "400", description = "id missing")
     @APIResponse(responseCode = "404", description = "No pipeline with this id")
+    @APIResponse(responseCode = "409", description = "The start job is inactive, nothing was started")
     @APIResponse(responseCode = "500", description = "Error message")
     public Response startPipeline(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
@@ -292,6 +293,9 @@ public class JobExecutionResource {
             rob.setStatus(Response.Status.OK);
         } catch (NoSuchElementException ex) {
             rob.setStatus(Response.Status.NOT_FOUND);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (IllegalStateException ex) {
+            rob.setStatus(Response.Status.CONFLICT);
             rob.addErrorMessage(ex.getMessage());
         } catch (JobRunnerException jrex) {
             rob.addException(jrex);

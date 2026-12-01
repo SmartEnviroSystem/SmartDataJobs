@@ -398,6 +398,9 @@ public class JobRunner {
                 throw new NoSuchElementException("There is no pipeline >" + chainid + "<.");
             }
             long startjob = pipelines.getJsonObject(0).getJsonNumber("startjob_id").longValue();
+            if (!this.isActive(smartdataurl, collection, storage, startjob)) {
+                throw new IllegalStateException("The start job >" + startjob + "< of pipeline >" + chainid + "< is inactive.");
+            }
             ChainRun chainRun = new ChainRun(chainid);
             JsonArray jobs = this.start(smartdataurl, collection, storage, startjob, null, chainRun.newRootRun());
             return Json.createObjectBuilder().add("pipeline", chainid)
@@ -446,7 +449,8 @@ public class JobRunner {
                 }
                 try {
                     this.startPipeline(smartdataurl, collection, storage, id);
-                } catch (JobRunnerException ex) {
+                } catch (JobRunnerException | RuntimeException ex) {
+                    // Must not escape: an exception would end the repeating timer.
                     Logger.log("Could not start pipeline >" + id + "<: " + ex.getLocalizedMessage());
                 }
             };
