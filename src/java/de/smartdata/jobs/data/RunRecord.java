@@ -31,6 +31,7 @@ public class RunRecord {
     private String replayreason;
     private OffsetDateTime resultvaliduntil;
     private long durationms = -1;
+    private UUID inputfromrunid;
 
     public UUID getRunid() {
         return runid;
@@ -140,5 +141,18 @@ public class RunRecord {
 
     public void setDurationms(long durationms) {
         this.durationms = durationms;
+    }
+
+    public boolean isResultreused() {
+        return inputfromrunid != null;
+    }
+
+    /** Identifies the predecessor run whose stored result supplied this input. */
+    public UUID getInputfromrunid() {
+        return inputfromrunid;
+    }
+
+    public void setInputfromrunid(UUID inputfromrunid) {
+        this.inputfromrunid = inputfromrunid;
     }
 }

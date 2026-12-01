@@ -565,32 +565,11 @@ public class SmartDataAccessor {
         }
     }
 
-    /**
-     * Saves a job run to datajobs_log including the replay/resume bookkeeping
-     * columns (replay-fields.md §3.2): runid, chainrunid, parentrunid, step,
-     * runstate, input snapshot + inputhash, errorclass, attempt,
-     * resultvaliduntil, durationms.
-     *
-     * Uses the configured storage, not a hard-coded schema: reads go through
-     * storage passed to fetchData(), so writes must use the same schema,
-     * otherwise lineage queries and log writes hit different tables when the
-     * deployment uses another storage than the built-in default.
-     *
-     * @param storage Storage (PostgreSQL schema) holding datajobs_log
-     * @param datajob_id Job definition id
-     * @param result Action result
-     * @param run Run bookkeeping; may be null (writes only the classic
-     * columns)
-     * @param haserror Error flag for the denormalised iserror column
-     * @param wastimeout Timeout flag for the denormalised wastimeout column
-     * @throws SmartDataAccessorException
-     */
+    /** Writes the action result and optional run metadata to the configured schema. */
     public void saveRunLog(String storage, Long datajob_id, JsonObject result, RunRecord run, boolean haserror, boolean wastimeout) throws SmartDataAccessorException {
         de.ngi.logging.Logger.log("saveRunLog()");
         if (run == null) {
-            // Without run bookkeeping fall back to the classic five columns;
-            // step/attempt/resultreused are NOT NULL with defaults, explicit
-            // NULLs would violate them.
+            // Omit bookkeeping columns to preserve their database defaults.
             this.saveDataSpecial(this.smartdataurl, "datajobs_log", storage, datajob_id, result, haserror, wastimeout);
             return;
         }
@@ -603,8 +582,8 @@ public class SmartDataAccessor {
                 + "(datajob_id, result, iserror, wastimeout, ts, "
                 + "runid, chainrunid, parentrunid, step, runstate, "
                 + "input, inputhash, errorclass, attempt, replayofrunid, "
-                + "replayreason, resultvaliduntil, durationms) "
-                + "VALUES (?, ?, ?, ?, now(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
+                + "replayreason, resultvaliduntil, durationms, resultreused, inputfromrunid) "
+                + "VALUES (?, ?, ?, ?, now(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement pstmt = con.prepareStatement(insertQuery)) {
             int i = 1;
             pstmt.setLong(i++, datajob_id);
@@ -633,6 +612,8 @@ public class SmartDataAccessor {
                 } else {
                     pstmt.setNull(i++, java.sql.Types.BIGINT);
                 }
+                pstmt.setBoolean(i++, run.isResultreused());
+                setObjectOrNull(pstmt, i++, run.getInputfromrunid());
             }
             int rowsInserted = pstmt.executeUpdate();
             if (rowsInserted > 0) {

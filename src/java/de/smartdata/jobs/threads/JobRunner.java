@@ -24,6 +24,9 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Map.Entry;
 import java.util.Set;
@@ -574,14 +577,7 @@ public class JobRunner {
         return results;
     }
 
-    /**
-     * Starts a successor job of a chain run with full lineage: inherits the
-     * chainrunid, parent-links to the triggering run and increments the step.
-     * Applies the maxchaindepth guard of the successor job definition
-     * (replay-fields.md §3.1).
-     */
     private void startSuccessor(String smartdataurl, String collection, String storage, long post_job_id, JsonObject jobinfo, UUID chainrunid, UUID parentrunid, int parentStep, JsonObject chainEdge, JsonArrayBuilder results) throws JobRunnerException {
-        // Load successor job definition for the maxchaindepth guard
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
             JsonObjectBuilder fetchResult = Json.createObjectBuilder();
@@ -598,7 +594,6 @@ public class JobRunner {
                 return;
             }
 
-            // Compose the successor run record
             RunRecord successorRun = new RunRecord();
             UUID runid = UUID.randomUUID();
             successorRun.setRunid(runid);
@@ -606,11 +601,15 @@ public class JobRunner {
             successorRun.setParentrunid(parentrunid);
             successorRun.setStep(parentStep + 1);
 
-            // Attempt counter within this chain run: number of prior runs of
-            // this job in the same chain run + 1. Computed from the log.
             successorRun.setAttempt(this.countAttempts(smartdataurl, collection, storage, post_job_id, chainrunid) + 1);
 
-            JsonArray chainjobinfos = this.start(smartdataurl, collection, storage, post_job_id, jobinfo, successorRun);
+            JsonObject preJobInfo = jobinfo;
+            if (chainEdge != null && !chainEdge.getBoolean("propagateinput", true)) {
+                Logger.log("Starting chained job >" + post_job_id + "< without preJobsInfo because the edge has propagateinput=false.");
+                preJobInfo = null;
+            }
+
+            JsonArray chainjobinfos = this.start(smartdataurl, collection, storage, post_job_id, preJobInfo, successorRun);
             results.add(chainjobinfos);
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
@@ -892,86 +891,12 @@ public class JobRunner {
         return result.build();
     }
 
-    /**
-     * Builds the replay plan for one chain run (replay-fields.md 5.1, dry run
-     * only). Loads the chain run, determines the resume point and the runs
-     * that would re-execute. Read-only: no job is started, nothing written.
-     *
-     * @param chainrunid Chain run to plan the resume for
-     * @param fromrunid Explicit resume point inside the chain run; null =
-     * first run not finished/replayed
-     * @return Plan object with all runs, the resume point and the actions
-     */
+    /** Plans a replay from the requested run, defaulting to the first unfinished run. */
     public JsonObject replayPlan(String smartdataurl, String collection, String storage, UUID chainrunid, UUID fromrunid) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
             JsonArray runs = acc.fetchRunsOfChain(storage, chainrunid);
-            JsonObjectBuilder plan = Json.createObjectBuilder();
-            plan.add("chainrunid", chainrunid.toString());
-            plan.add("runs", runs);
-
-            // Determine resume point: the given one, or the first run that is
-            // not finished/replayed
-            UUID resumePoint = fromrunid;
-            if (resumePoint == null) {
-                for (JsonObject curRun : runs.getValuesAs(JsonObject.class)) {
-                    String runstate = curRun.getString("runstate", "");
-                    if (!"finished".equals(runstate) && !"replayed".equals(runstate) && curRun.containsKey("runid")) {
-                        resumePoint = UUID.fromString(curRun.getString("runid"));
-                        break;
-                    }
-                }
-            }
-            if (resumePoint == null) {
-                plan.add("state", "nothing to resume");
-                plan.add("plan", Json.createArrayBuilder().build());
-                return plan.build();
-            }
-            plan.add("resumePointRunId", resumePoint.toString());
-            plan.add("resumePointGiven", fromrunid != null);
-
-            // Steps at or after the resume point re-execute (unless
-            // finished/replayed later steps stay untouched unless force - the
-            // plan reports which). Steps before the resume point are skipped
-            // when they finished; runs with unknown outcome re-execute.
-            int resumeStep = this.stepOfRun(runs, resumePoint);
-            JsonArrayBuilder planSteps = Json.createArrayBuilder();
-            for (JsonObject curRun : runs.getValuesAs(JsonObject.class)) {
-                JsonObjectBuilder planStep = Json.createObjectBuilder();
-                if (curRun.containsKey("runid")) {
-                    planStep.add("runid", curRun.getString("runid"));
-                }
-                if (curRun.containsKey("datajob_id")) {
-                    planStep.add("datajob_id", curRun.getJsonNumber("datajob_id"));
-                }
-                int step = curRun.getInt("step", 0);
-                planStep.add("step", step);
-                String runstate = curRun.getString("runstate", null);
-                planStep.add("runstate", runstate != null ? runstate : "unknown");
-
-                String action;
-                String curRunid = curRun.getString("runid", null);
-                if (curRunid != null && curRunid.equals(resumePoint.toString())) {
-                    action = "re-execute";
-                } else if (step >= resumeStep) {
-                    if ("finished".equals(runstate) || "replayed".equals(runstate)) {
-                        action = "re-execute (finished; force required to re-run)";
-                    } else {
-                        action = "re-execute";
-                    }
-                } else if ("finished".equals(runstate) || "replayed".equals(runstate)) {
-                    action = "skip";
-                } else {
-                    action = "re-execute (before resume point, unfinished)";
-                }
-                planStep.add("action", action);
-                if (curRun.containsKey("input")) {
-                    planStep.add("inputSnapshotAvailable", true);
-                }
-                planSteps.add(planStep);
-            }
-            plan.add("plan", planSteps);
-            return plan.build();
+            return buildReplayPlan(acc, storage, collection, chainrunid, fromrunid, runs, Instant.now());
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
@@ -979,18 +904,164 @@ public class JobRunner {
         }
     }
 
-    /**
-     * Gets the step number of the run with the given runid inside the runs
-     * array. Returns -1 when the run is not part of the array.
-     */
-    private int stepOfRun(JsonArray runs, UUID runid) {
-        for (JsonObject curRun : runs.getValuesAs(JsonObject.class)) {
-            String curRunid = curRun.getString("runid", null);
-            if (curRunid != null && curRunid.equals(runid.toString())) {
-                return curRun.getInt("step", 0);
+    static JsonObject buildReplayPlan(SmartDataAccessor acc, String storage, String collection, UUID chainrunid,
+            UUID fromrunid, JsonArray runs, Instant now) {
+        JsonObjectBuilder plan = Json.createObjectBuilder();
+        plan.add("chainrunid", chainrunid.toString());
+        plan.add("runs", runs);
+
+        UUID resumePoint = fromrunid;
+        if (resumePoint == null) {
+            for (JsonObject curRun : runs.getValuesAs(JsonObject.class)) {
+                String runstate = curRun.getString("runstate", "");
+                if (!"finished".equals(runstate) && !"replayed".equals(runstate) && curRun.containsKey("runid")) {
+                    resumePoint = UUID.fromString(curRun.getString("runid"));
+                    break;
+                }
             }
         }
-        return -1;
+        if (resumePoint == null) {
+            plan.add("state", "nothing to resume");
+            plan.add("plan", Json.createArrayBuilder().build());
+            return plan.build();
+        }
+        plan.add("resumePointRunId", resumePoint.toString());
+        plan.add("resumePointGiven", fromrunid != null);
+
+        Map<String, JsonObject> runsById = new HashMap<>();
+        for (JsonObject run : runs.getValuesAs(JsonObject.class)) {
+            if (!(run.get("datajob_id") instanceof JsonNumber)) {
+                throw new IllegalArgumentException("Invalid datajob_id for run " + run.getString("runid", "unknown"));
+            }
+            if (run.containsKey("runid")) {
+                runsById.put(run.getString("runid"), run);
+            }
+        }
+        JsonObject resumeRun = runsById.get(resumePoint.toString());
+        if (resumeRun == null) {
+            throw new IllegalArgumentException("fromrunid does not belong to this chain run");
+        }
+        Map<Long, ReplayJob> jobs = new HashMap<>();
+        Set<String> rerun = new HashSet<>();
+        Set<String> reused = new HashSet<>();
+        Map<String, ResultReusePolicy.Decision> inputs = new HashMap<>();
+        String effectiveResume = resumePoint.toString();
+        int resumeIndex = runs.indexOf(resumeRun);
+
+        // The log is ordered by step. Visit children first so each branch can request its dependencies.
+        for (int i = runs.size() - 1; i >= 0; i--) {
+            JsonObject run = runs.getJsonObject(i);
+            String id = run.getString("runid", null);
+            if (id == null) {
+                continue;
+            }
+            int step = run.getInt("step", 0);
+            String state = run.getString("runstate", "");
+            boolean unfinished = !"finished".equals(state) && !"replayed".equals(state);
+            if (!rerun.contains(id) && !id.equals(resumePoint.toString()) && !(i >= resumeIndex && unfinished)) {
+                continue;
+            }
+            rerun.add(id);
+            effectiveResume = id;
+            String source = run.getString("inputfromrunid", run.getString("parentrunid", null));
+            if (source == null) {
+                continue;
+            }
+            JsonObject parent = runsById.get(source);
+            if (parent == null || parent.getInt("step", 0) >= step) {
+                throw new IllegalArgumentException("Invalid predecessor " + source + " for run " + id);
+            }
+            long jobId = parent.getJsonNumber("datajob_id").longValue();
+            ResultReusePolicy.Decision decision;
+            try {
+                ReplayJob job = jobs.get(jobId);
+                if (job == null) {
+                    job = loadReplayJob(acc, storage, collection, jobId);
+                    jobs.put(jobId, job);
+                }
+                JsonObject edge = job.edges().get(run.getJsonNumber("datajob_id").longValue());
+                decision = ResultReusePolicy.decide(parent, run, job.definition(), edge, now);
+            } catch (SmartDataAccessorException ex) {
+                Logger.log("Could not load reuse policy for job " + jobId + ": " + ex.getMessage());
+                decision = ResultReusePolicy.rerun("could not load the job or its chain edges");
+            }
+            inputs.put(id, decision);
+            switch (decision.verdict()) {
+                case RERUN -> rerun.add(source);
+                case REUSE -> reused.add(source);
+            }
+        }
+        plan.add("effectiveResumePointRunId", effectiveResume);
+        plan.add("reuseCheckedAt", now.toString());
+
+        JsonArrayBuilder planSteps = Json.createArrayBuilder();
+        for (int i = 0; i < runs.size(); i++) {
+            JsonObject planRun = runs.getJsonObject(i);
+            JsonObjectBuilder planStep = Json.createObjectBuilder();
+            if (planRun.containsKey("runid")) {
+                planStep.add("runid", planRun.getString("runid"));
+            }
+            planStep.add("datajob_id", planRun.getJsonNumber("datajob_id"));
+            int step = planRun.getInt("step", 0);
+            planStep.add("step", step);
+            String runstate = planRun.getString("runstate", null);
+            planStep.add("runstate", runstate != null ? runstate : "unknown");
+
+            String id = planRun.getString("runid", null);
+            String action = "skip";
+            if (rerun.contains(id)) {
+                action = "re-execute";
+            } else if (reused.contains(id)) {
+                action = "reuse";
+            } else if (i > resumeIndex && ("finished".equals(runstate) || "replayed".equals(runstate))) {
+                planStep.add("reason", "already completed; rerunning this step requires force");
+            } else if (i < resumeIndex && !"finished".equals(runstate) && !"replayed".equals(runstate)) {
+                planStep.add("reason", "before the selected resume point and outside its required dependencies");
+            }
+            planStep.add("action", action);
+            if (planRun.containsKey("input")) {
+                planStep.add("inputSnapshotAvailable", true);
+            }
+            ResultReusePolicy.Decision input = inputs.get(id);
+            if (input != null) {
+                JsonObjectBuilder reuse = Json.createObjectBuilder()
+                        .add("verdict", input.verdict().name().toLowerCase(Locale.ROOT))
+                        .add("reason", input.reason());
+                if (input.validUntil() != null) {
+                    reuse.add("validuntil", input.validUntil().toString());
+                }
+                planStep.add("reuse", reuse);
+                planStep.add("resultreused", input.verdict() == ResultReusePolicy.Verdict.REUSE);
+                if (input.preJobInfo() != null) {
+                    planStep.add("inputfromrunid", input.inputFromRunId().toString());
+                    planStep.add("prejobinfo", input.preJobInfo());
+                } else if (input.verdict() == ResultReusePolicy.Verdict.NOT_NEEDED) {
+                    planStep.addNull("prejobinfo");
+                }
+            }
+            planSteps.add(planStep);
+        }
+        plan.add("plan", planSteps);
+        return plan.build();
+    }
+
+    private record ReplayJob(JsonObject definition, Map<Long, JsonObject> edges) {}
+
+    private static ReplayJob loadReplayJob(SmartDataAccessor acc, String storage, String collection, long id)
+            throws SmartDataAccessorException {
+        JsonArray jobs = acc.fetchData(storage, collection, null, "id,eq," + id,
+                null, null, null, null, null, Json.createObjectBuilder());
+        JsonArray edges = acc.fetchData(storage, collection + "_chain", null, "pre_job_id,eq," + id,
+                null, null, null, null, null, Json.createObjectBuilder());
+        Map<Long, JsonObject> outgoing = new HashMap<>();
+        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
+            if (edge.getBoolean("active", false) && edge.get("post_job_id") instanceof JsonNumber postId) {
+                long post = postId.longValue();
+                // Parallel edges are ambiguous because the log only identifies the jobs.
+                outgoing.put(post, outgoing.containsKey(post) ? null : edge);
+            }
+        }
+        return new ReplayJob(jobs.isEmpty() ? null : jobs.getJsonObject(0), outgoing);
     }
 
     private Action getJobAction(JsonObject job) {

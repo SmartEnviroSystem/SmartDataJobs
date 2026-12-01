@@ -59,10 +59,9 @@ public class JobExecutionResource {
     @Path("/replay")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "replay (dry run)",
-            description = "Builds the replay plan for one chain run without executing anything. "
-            + "Determines the resume point (first run not finished/replayed, or the explicitly given fromrunid) "
-            + "and lists for every run of the chain run whether a resume would re-execute or skip it. "
-            + "The actual replay execution is not part of this endpoint; the plan is read-only.")
+            description = "Returns a read-only replay plan. Each successor reports whether it can use a saved "
+            + "predecessor result, including its source run and payload. Expired results move the effective "
+            + "start back to the earliest required predecessor.")
     @APIResponse(
             responseCode = "200",
             description = "Replay plan for the chain run",
@@ -88,6 +87,11 @@ public class JobExecutionResource {
             @Parameter(description = "Optional run id (uuid) to resume from; default: first run not finished/replayed") @QueryParam("fromrunid") String fromrunid,
             @Parameter(description = "Currently only dry run (true) is supported; the parameter exists so the API shape matches the planned execute mode", example = "true") @QueryParam("dryrun") String dryrun) {
         ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (dryrun != null && !"true".equalsIgnoreCase(dryrun)) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Only dryrun=true is supported.");
+            return rob.toResponse();
+        }
         if (chainrunid == null || chainrunid.isBlank()) {
             rob.setStatus(Response.Status.BAD_REQUEST);
             rob.addErrorMessage("Parameter chainrunid is missing.");
@@ -120,6 +124,9 @@ public class JobExecutionResource {
         try {
             rob.add("plan", jobrunner.replayPlan(smartdataurl, collection, storage, chainrunUuid, fromrunUuid));
             rob.setStatus(Response.Status.OK);
+        } catch (IllegalArgumentException ex) {
+            rob.addErrorMessage(ex.getMessage());
+            rob.setStatus(Response.Status.BAD_REQUEST);
         } catch (JobRunnerException jrex) {
             rob.addException(jrex);
             rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
