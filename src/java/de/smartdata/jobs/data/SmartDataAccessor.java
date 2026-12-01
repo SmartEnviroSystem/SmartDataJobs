@@ -565,14 +565,9 @@ public class SmartDataAccessor {
         }
     }
 
-    /** Writes the action result and optional run metadata to the configured schema. */
-    public void saveRunLog(String storage, Long datajob_id, JsonObject result, RunRecord run, boolean haserror, boolean wastimeout) throws SmartDataAccessorException {
+    /** Writes the action result and the run metadata to the configured schema. */
+    public void saveRunLog(String storage, JsonObject result, RunRecord run, boolean haserror, boolean wastimeout) throws SmartDataAccessorException {
         de.ngi.logging.Logger.log("saveRunLog()");
-        if (run == null) {
-            // Omit bookkeeping columns to preserve their database defaults.
-            this.saveDataSpecial(this.smartdataurl, "datajobs_log", storage, datajob_id, result, haserror, wastimeout);
-            return;
-        }
         Connection con = this.getConnection();
         if (con == null) {
             de.ngi.logging.Logger.log("Could not save dataset, no connection available.");
@@ -586,7 +581,7 @@ public class SmartDataAccessor {
                 + "VALUES (?, ?, ?, ?, now(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)";
         try (PreparedStatement pstmt = con.prepareStatement(insertQuery)) {
             int i = 1;
-            pstmt.setLong(i++, datajob_id);
+            pstmt.setLong(i++, run.getJobid());
             pstmt.setString(i++, result.toString());
             pstmt.setBoolean(i++, haserror);
             pstmt.setBoolean(i++, wastimeout);

@@ -258,7 +258,7 @@ public class JobRunner {
                 returnJson.add("state", "skipped");
                 returnJson.add("statemsg", "Job >" + job.getString("name") + "< is currently inactive.");
                 runRecord.setRunstate("skipped");
-                saveResultLog(smartdataurl, collection, storage, jobid, returnJson.build(), runRecord, false, false);
+                saveResultLog(smartdataurl, collection, storage, returnJson.build(), runRecord, false, false);
                 return returnJson.build();
             }
 
@@ -272,7 +272,7 @@ public class JobRunner {
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
                 JsonObject result = returnJson.build();
-                saveResultLog(smartdataurl, collection, storage, jobid, result, runRecord, true, false);
+                saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
             }
 
@@ -291,7 +291,7 @@ public class JobRunner {
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
                 JsonObject result = returnJson.build();
-                saveResultLog(smartdataurl, collection, storage, jobid, result, runRecord, true, false);
+                saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
             }
 
@@ -304,7 +304,7 @@ public class JobRunner {
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
                 JsonObject result = returnJson.build();
-                saveResultLog(smartdataurl, collection, storage, jobid, result, runRecord, true, false);
+                saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
             }
 
@@ -345,7 +345,7 @@ public class JobRunner {
                 // A chain hop must not vanish silently.
                 if (runRecord.getParentrunid() != null) {
                     runRecord.setRunstate("skipped");
-                    saveResultLog(smartdataurl, collection, storage, jobid, returnJson.build(), runRecord, false, false);
+                    saveResultLog(smartdataurl, collection, storage, returnJson.build(), runRecord, false, false);
                 }
                 return returnJson.build();
             }
@@ -561,27 +561,21 @@ public class JobRunner {
      * informations
      * @param collection Name of the collection contianing job informations
      * @param storage Storage containing job informations
-     * @param datajob_id datajobs id
      * @param result JsonObject with results
-     * @param run Run bookkeeping for the new log columns
+     * @param run The run, it knows its job
      * @param haserror If an error was detected
      * @param wastimeout If an timeout occured
      */
-    private void saveResultLog(String smartdataurl, String collection, String storage, Long datajob_id, JsonObject result, RunRecord run, boolean haserror, boolean wastimeout) throws JobRunnerException {
+    private void saveResultLog(String smartdataurl, String collection, String storage, JsonObject result, RunRecord run, boolean haserror, boolean wastimeout) throws JobRunnerException {
         Logger.log();
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
-            acc.saveRunLog(storage, datajob_id, result, run, haserror, wastimeout);
+            acc.saveRunLog(storage, result, run, haserror, wastimeout);
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
             throw jrex;
         }
-    }
-
-    // Old signature kept for transition: logs without run bookkeeping
-    private void saveResultLog(String smartdataurl, String collection, String storage, Long datajob_id, JsonObject result, boolean haserror, boolean wastimeout) throws JobRunnerException {
-        this.saveResultLog(smartdataurl, collection, storage, datajob_id, result, null, haserror, wastimeout);
     }
 
     /**
@@ -916,7 +910,7 @@ public class JobRunner {
             RunRecord stoplogRun = run != null ? run : new ChainRun(null).newRootRun(job_id);
             stoplogRun.setRunstate("stopped");
             try {
-                saveResultLog(smartdataurl, collection, storage, job_id, stoplog, stoplogRun, false, false);
+                saveResultLog(smartdataurl, collection, storage, stoplog, stoplogRun, false, false);
             } catch (JobRunnerException ex) {
                 result.add("error", "Could not save stop in log: " + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
             }
@@ -1355,7 +1349,7 @@ public class JobRunner {
                 currun.setRunstate("skipped");
                 JsonObject skipped = Json.createObjectBuilder().add("state", "skipped")
                         .add("statemsg", "Job >" + jobid + "< was deactivated, its timer ends.").build();
-                saveResultLog(smartdataurl, collection, storage, jobid, skipped, currun, false, false);
+                saveResultLog(smartdataurl, collection, storage, skipped, currun, false, false);
                 schedule.stop(false);
                 schedules.remove(jobCode, schedule);
                 return;
@@ -1415,7 +1409,7 @@ public class JobRunner {
                 haserror = false;
                 wastimeout = false;
             }
-            saveResultLog(smartdataurl, collection, storage, jobid, result, currun, haserror, wastimeout);
+            saveResultLog(smartdataurl, collection, storage, result, currun, haserror, wastimeout);
             if (stoppedMeanwhile) {
                 Logger.log("Job >" + jobid + "< was stopped, chained jobs are not started.");
                 return;
@@ -1439,7 +1433,7 @@ public class JobRunner {
             // not kill the repeating schedule (replay-fields.md 6.5): catch
             // here instead of rethrowing into the scheduled task.
             try {
-                saveResultLog(smartdataurl, collection, storage, jobid, result.build(), currun, true, false);
+                saveResultLog(smartdataurl, collection, storage, result.build(), currun, true, false);
             } catch (JobRunnerException ex) {
                 Logger.log("Execution was done. But result could not be saved: " + ex.getLocalizedMessage());
             }
