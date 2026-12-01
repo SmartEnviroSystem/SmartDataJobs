@@ -122,7 +122,7 @@ public class PythonAction extends Action {
                     .add("parameters", scriptParams)
                     .add("input", effectiveInput)
                     .build();
-
+//domain1/config/smartdatajobs.properties
             RemotePythonExecutor executor = new RemotePythonExecutor(
                     required(config, "python.ssh.user"),
                     required(config, "python.ssh.password"),
