@@ -409,6 +409,17 @@ public class JobRunner {
         }
     }
 
+    /** Reads active fresh from the database; a read error counts as active. */
+    private boolean isActive(String smartdataurl, String collection, String storage, long jobid) {
+        try {
+            JsonArray jobs = new SmartDataAccessor(smartdataurl).fetchData(storage, collection, null, "id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder());
+            return !jobs.isEmpty() && jobs.getJsonObject(0).getBoolean("active", false);
+        } catch (SmartDataAccessorException ex) {
+            Logger.log("Could not read active of job >" + jobid + "<: " + ex.getLocalizedMessage());
+            return true;
+        }
+    }
+
     /** Schedules the pipelines with timerenabled; each tick starts the pipeline. */
     private void schedulePipelines(String smartdataurl, String collection, String storage, SmartDataAccessor acc) throws SmartDataAccessorException {
         for (JsonObject pipeline : acc.fetchData(storage, collection + "_pipelines", null, null, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
@@ -1258,6 +1269,17 @@ public class JobRunner {
             if (stop != null && LocalDateTime.now().isAfter(stop)) {
                 Logger.log("Job >" + jobid + "< stopped because stop-time reached.");
                 this.stopJob(smartdataurl, collection, storage, jobid, currun);
+                return;
+            }
+
+            // A deactivated job ends its timer with one skipped run.
+            if (!this.isActive(smartdataurl, collection, storage, jobid)) {
+                currun.setRunstate("skipped");
+                JsonObject skipped = Json.createObjectBuilder().add("state", "skipped")
+                        .add("statemsg", "Job >" + jobid + "< was deactivated, its timer ends.").build();
+                saveResultLog(smartdataurl, collection, storage, jobid, skipped, currun, false, false);
+                schedule.stop(false);
+                schedules.remove(jobCode, schedule);
                 return;
             }
 
