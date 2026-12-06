@@ -683,11 +683,11 @@ public class JobRunner {
                 continue;
             }
             long id = pipeline.getJsonNumber("id").longValue();
-            LocalDateTime start = pipeline.getString("start", null) != null
-                    ? DateTimeParser.parseTimestamp(pipeline.getString("start")).toLocalDateTime() : LocalDateTime.now();
-            LocalDateTime end = pipeline.getString("stop", null) != null
-                    ? DateTimeParser.parseTimestamp(pipeline.getString("stop")).toLocalDateTime() : null;
-            long repeatsecs = pipeline.getInt("repeatsecs", 0);
+            LocalDateTime start = pipeline.getString("timerstart", null) != null
+                    ? DateTimeParser.parseTimestamp(pipeline.getString("timerstart")).toLocalDateTime() : LocalDateTime.now();
+            LocalDateTime end = pipeline.getString("timerstop", null) != null
+                    ? DateTimeParser.parseTimestamp(pipeline.getString("timerstop")).toLocalDateTime() : null;
+            long repeatsecs = pipeline.getInt("timerrepeatsecs", 0);
             long delay = this.calculateDelay(start, repeatsecs);
             if (delay < 0) {
                 continue;
@@ -1676,10 +1676,11 @@ public class JobRunner {
             JsonObjectBuilder pipeline = Json.createObjectBuilder().add("id", next)
                     .add("name", job.getString("name", "Pipeline from job " + startjob)).add("startjob_id", startjob);
             pipeline.add("timerenabled", job.getBoolean("active", false));
-            for (String key : List.of("repeatsecs", "priority")) {
-                if (job.containsKey(key) && !job.isNull(key)) {
-                    pipeline.add(key, job.get(key));
-                }
+            if (job.containsKey("repeatsecs") && !job.isNull("repeatsecs")) {
+                pipeline.add("timerrepeatsecs", job.get("repeatsecs"));
+            }
+            if (job.containsKey("priority") && !job.isNull("priority")) {
+                pipeline.add("priority", job.get("priority"));
             }
             acc.saveData(storage, collection + "_pipelines", pipeline.build(), Json.createObjectBuilder());
             acc.updateData(collection, storage, Json.createObjectBuilder().add("id", startjob).add("repeatsecs", 0).build());

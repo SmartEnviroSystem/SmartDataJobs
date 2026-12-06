@@ -320,15 +320,15 @@
                                 "type": "bool"
                             },
                             {
-                                "name": "start",
+                                "name": "timerstart",
                                 "type": "timestamp"
                             },
                             {
-                                "name": "stop",
+                                "name": "timerstop",
                                 "type": "timestamp"
                             },
                             {
-                                "name": "repeatsecs",
+                                "name": "timerrepeatsecs",
                                 "type": "int4"
                             },
                             {
@@ -817,8 +817,8 @@
                             "name": "Aggregate and store sensor data",
                             "desc": "Aggregates the local sensor readings and writes them to the local database.",
                             "timerenabled": false,
-                            "start": "2025-07-01T08:00:00.507Z",
-                            "repeatsecs": 45,
+                            "timerstart": "2025-07-01T08:00:00.507Z",
+                            "timerrepeatsecs": 45,
                             "priority": 0,
                             "startjob_id": 6
                         },
@@ -827,8 +827,8 @@
                             "name": "Synchronise with HSBI",
                             "desc": "When the HSBI server is reachable, sends the local sensor data and confirms the synchronisation.",
                             "timerenabled": false,
-                            "start": "2025-07-01T08:00:00.507Z",
-                            "repeatsecs": 65,
+                            "timerstart": "2025-07-01T08:00:00.507Z",
+                            "timerrepeatsecs": 65,
                             "priority": 0,
                             "startjob_id": 8
                         }
