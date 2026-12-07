@@ -27,6 +27,7 @@ public class ActionDocumentation {
         actions.add(new CheckEventTriggers());
         actions.add(new CreateFlagFileAction());
         actions.add(new DeleteDataAction());
+        actions.add(new PythonAction());
         
         // Create documentation
         for(Action curAction : actions) {

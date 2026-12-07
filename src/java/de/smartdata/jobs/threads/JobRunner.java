@@ -1402,6 +1402,10 @@ public class JobRunner {
             case "DeleteData":
                 jobsaction = new DeleteDataAction();
                 break;
+            case "PythonAction":
+            case "PythonScript":
+                jobsaction = new PythonAction();
+                break;
             default:
                 jobsaction = null;
         }

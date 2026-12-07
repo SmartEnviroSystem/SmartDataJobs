@@ -423,6 +423,41 @@ public class SmartDataAccessor {
         }
     }
 
+    /** Loads one SmartData record by its numeric identity through the REST API. */
+    public JsonObject fetchRecordById(String storage, String collection, long id) throws SmartDataAccessorException {
+        WebTarget target = WebTargetCreator.createWebTarget(smartdataurl + "/smartdata", "records")
+                .path(collection).path(Long.toString(id)).queryParam("storage", storage);
+        this.smartdataRequest = target.getUri().toString();
+        try (Response response = target.request(MediaType.APPLICATION_JSON).get()) {
+            if (response.getStatus() != Response.Status.OK.getStatusCode()) {
+                throw new SmartDataAccessorException("Could not load SmartData record >" + id
+                        + "< from >" + collection + "<; status: " + response.getStatus());
+            }
+            try (var reader = Json.createReader(new StringReader(response.readEntity(String.class))) ) {
+                JsonObject body = reader.readObject();
+                JsonValue records = body.get("records");
+                if (records instanceof JsonString text) {
+                    try (var recordsReader = Json.createReader(new StringReader(text.getString()))) {
+                        JsonArray array = recordsReader.readArray();
+                        if (!array.isEmpty() && array.get(0) instanceof JsonObject record) {
+                            return record;
+                        }
+                    }
+                } else if (records instanceof JsonArray array && !array.isEmpty()
+                        && array.get(0) instanceof JsonObject record) {
+                    return record;
+                } else if (records instanceof JsonObject record) {
+                    return record;
+                }
+                throw new SmartDataAccessorException("SmartData record >" + id + "< was not found in >" + collection + "<.");
+            }
+        } catch (SmartDataAccessorException ex) {
+            throw ex;
+        } catch (Exception ex) {
+            throw new SmartDataAccessorException("Could not parse SmartData record >" + id + "<: " + ex.getLocalizedMessage());
+        }
+    }
+
     /**
      * Gets a list of available collections on the smartdata
      *

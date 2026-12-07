@@ -36,6 +36,7 @@ public class ReadDataAction extends AbstractNetworkAction {
     private String userpwd;
     private JsonValue requestBody;
     private String preJobField;
+    private boolean useOutputRef;
 
     @Override
     public JsonArray getParamsDescription() {
@@ -92,6 +93,11 @@ public class ReadDataAction extends AbstractNetworkAction {
                         .add("type", "string")
                         .add("description", "Optional name of the field in previous job result to use as input body or for merging.")
                         .add("optional", true))
+                .add(Json.createObjectBuilder()
+                        .add("name", "useoutputref")
+                        .add("type", "boolean")
+                        .add("description", "Resolve the previous PythonAction outputRef into SmartData records.")
+                        .add("optional", true))
                 .build();
     }
 
@@ -133,6 +139,7 @@ public class ReadDataAction extends AbstractNetworkAction {
         }
 
         this.preJobField = params.getString("prejobfield", null);
+        this.useOutputRef = params.getBoolean("useoutputref", false);
 
     }
 
@@ -165,8 +172,15 @@ public class ReadDataAction extends AbstractNetworkAction {
             // Handling for SmartData API
             SmartDataAccessor sda = new SmartDataAccessor(this.smartdataurl);
             try {
-                JsonArray data = sda.fetchData(params, result);
-                result.add("records",data);
+                JsonObject outputRef = previousOutputRef();
+                JsonArray data;
+                if (useOutputRef && outputRef != null) {
+                    data = loadOutputReference(sda, outputRef);
+                    result.add("outputRef", outputRef);
+                } else {
+                    data = sda.fetchData(params, result);
+                }
+                result.add("records", data);
                 result.add("state", "finished");
             } catch (SmartDataAccessorException ex) {
                 result.add("state", "failed");
@@ -240,5 +254,37 @@ public class ReadDataAction extends AbstractNetworkAction {
         long callEnd = System.currentTimeMillis();
         result.add("call_time_ms", callEnd - callStart);
         return result.build();
+    }
+
+    private JsonObject previousOutputRef() {
+        JsonObject previous = getPreJobsInfo() == null ? null : getPreJobsInfo().getJsonObject("result");
+        return previous == null ? null : previous.getJsonObject("outputRef");
+    }
+
+    private JsonArray loadOutputReference(SmartDataAccessor accessor, JsonObject reference)
+            throws SmartDataAccessorException {
+        String storage = reference.getString("storage", null);
+        String collection = reference.getString("collection", null);
+        JsonArray ids = reference.getJsonArray("ids");
+        if (storage == null || storage.isBlank() || collection == null
+                || !collection.matches("[A-Za-z0-9_.-]{1,128}") || ids == null || ids.isEmpty()) {
+            throw new SmartDataAccessorException("Previous job contains an invalid outputRef.");
+        }
+        JsonArrayBuilder records = Json.createArrayBuilder();
+        for (JsonValue value : ids) {
+            if (!(value instanceof jakarta.json.JsonNumber number) || exactPositiveId(number) < 1) {
+                throw new SmartDataAccessorException("Previous job outputRef contains an invalid SmartData id.");
+            }
+            records.add(accessor.fetchRecordById(storage, collection, exactPositiveId(number)));
+        }
+        return records.build();
+    }
+
+    private long exactPositiveId(jakarta.json.JsonNumber number) throws SmartDataAccessorException {
+        try {
+            return number.longValueExact();
+        } catch (ArithmeticException ex) {
+            throw new SmartDataAccessorException("Previous job outputRef contains an invalid SmartData id.");
+        }
     }
 }
