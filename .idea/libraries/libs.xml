@@ -1,0 +1,19 @@
+<component name="libraryTable">
+  <library name="libs">
+    <CLASSES>
+      <root url="jar://$PROJECT_DIR$/libs/commons-net-3.11.1.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/simplelatlng-1.4.0.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/microprofile-openapi-api-3.1.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/reflections-0.10.2.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/asn-one-0.6.0.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/bcpkix-jdk18on-1.85.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/bcprov-jdk18on-1.85.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/bcutil-jdk18on-1.85.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/slf4j-api-2.0.17.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/slf4j-simple-2.0.17.jar!/" />
+      <root url="jar://$PROJECT_DIR$/libs/sshj-0.41.2.jar!/" />
+    </CLASSES>
+    <JAVADOC />
+    <SOURCES />
+  </library>
+</component>
