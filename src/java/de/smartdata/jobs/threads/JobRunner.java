@@ -46,6 +46,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /**
  * Manages and runs jobs.
@@ -122,6 +123,7 @@ public class JobRunner {
         volatile boolean running;
         volatile boolean stopped;
         volatile RunRecord current;
+        boolean actionFinished;
 
         Schedule(JobMode mode, boolean repeating) {
             this.mode = mode;
@@ -347,6 +349,14 @@ public class JobRunner {
                 return returnJson.build();
             }
 
+            boolean stoppable = mode != JobMode.PIPELINE || job.getBoolean("stoppable", true);
+            synchronized (pipelineLock) {
+                if (runRecord.getChainRun().stopBeforeJob(stoppable)) {
+                    runRecord.setRunstate("stopped");
+                    return returnJson.add("state", "stopped").build();
+                }
+            }
+
             // Get jobs action
             final Action jobsaction = getJobAction(job);
 
@@ -442,7 +452,8 @@ public class JobRunner {
             ScheduledExecutorService executor = priority > 0 ? priorityExecutor : executorService;
             // Publish the schedule before its first tick can begin.
             synchronized (pipelineLock) {
-                if (runRecord.getChainRun().isStopped()) {
+                if (runRecord.getChainRun().stopBeforeJob(stoppable)) {
+                    runRecord.setRunstate("stopped");
                     return returnJson.add("state", "stopped").build();
                 }
                 JobSchedules group = jobSchedules.getOrDefault(jobCode, new JobSchedules());
@@ -608,19 +619,21 @@ public class JobRunner {
         return jobs;
     }
 
-    /** Stops the pipeline's timer and the jobs of the pipeline that are executing right now. */
     public JsonObject stopPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
         JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
         try {
             SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
             Set<Long> jobs = this.pipelineJobs(acc, storage, collection, this.loadPipeline(acc, storage, collection, chainid));
-            List<Long> unstoppable = jobs.stream().filter(job -> !this.isStoppable(smartdataurl, collection, storage, job)).toList();
-            if (!unstoppable.isEmpty()) {
-                throw new IllegalStateException("Pipeline >" + chainid + "< is not stoppable, its jobs " + unstoppable + " are not stoppable.");
+            Set<Long> stoppable = jobs.stream()
+                    .filter(job -> this.isStoppable(smartdataurl, collection, storage, job))
+                    .collect(Collectors.toSet());
+            if (stoppable.isEmpty()) {
+                throw new IllegalStateException("Pipeline >" + chainid + "< has no stoppable job.");
             }
 
             JsonArrayBuilder cancelled = Json.createArrayBuilder();
             JsonArrayBuilder stopped = Json.createArrayBuilder();
+            boolean stopping = false;
             synchronized (pipelineLock) {
                 Schedule timer = pipelineTimers.remove(new JobKey(smartdataurl, collection, storage, chainid));
                 result.add("timer", timer != null && timer.stop(true) ? "stopped" : "none");
@@ -634,23 +647,31 @@ public class JobRunner {
                 Set<ChainRun> owners = new HashSet<>();
                 for (PipelineRun active : activePipelineRuns) {
                     if (active.inScope(smartdataurl, collection, storage) && active.chainid() == chainid) {
-                        active.chainRun().stop();
+                        active.chainRun().requestStop();
                         owners.add(active.chainRun());
                     }
                 }
-                // Cancel the exact schedule, including a job submitted but not yet executing.
                 for (Entry<JobKey, JobSchedules> entry : new ArrayList<>(jobSchedules.entrySet())) {
                     for (Schedule schedule : List.copyOf(entry.getValue().entries)) {
                         RunRecord run = schedule.current;
-                        if (owners.contains(run.getChainRun()) && cancelSchedule(entry.getKey(), schedule, true)) {
+                        if (!owners.contains(run.getChainRun()) || schedule.actionFinished || schedule.future.isDone()) {
+                            continue;
+                        }
+                        if (!stoppable.contains(run.getJobid())) {
+                            stopping |= schedule.running;
+                            continue;
+                        }
+                        run.getChainRun().stop();
+                        if (cancelSchedule(entry.getKey(), schedule, true)) {
                             stopped.add(run.getJobid());
                         }
                     }
                 }
+                stopping |= owners.stream().anyMatch(owner -> !owner.isStopped());
             }
             result.add("cancelledruns", cancelled);
             this.startWaitingPipelineRuns();
-            return result.add("stoppedjobs", stopped).add("state", "stopped").build();
+            return result.add("stoppedjobs", stopped).add("state", stopping ? "stopping" : "stopped").build();
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
@@ -1495,7 +1516,13 @@ public class JobRunner {
      * run bookkeeping and continues the chain with run lineage.
      */
     private void runJobAsync(Action jobsaction, String smartdataurl, String collection, String storage, JsonObject job, long jobid, LocalDateTime stop, JsonObject params, RunRecord run, Schedule schedule) {
+        JobKey jobCode = new JobKey(smartdataurl, collection, storage, jobid);
         synchronized (pipelineLock) {
+            if (schedule.mode == JobMode.PIPELINE && run.getChainRun().hasReachedRequestedStop()) {
+                run.setRunstate("stopped");
+                cancelSchedule(jobCode, schedule, false);
+                return;
+            }
             if (!schedule.begin()) {
                 run.close();
                 return;
@@ -1503,7 +1530,6 @@ public class JobRunner {
         }
         Logger.startProcess(jobid + " (" + job.getString("name", "") + "):" + Instant.now().toString());
         Logger.log("Now running runnableTask for job >" + jobid + "<");
-        JobKey jobCode = new JobKey(smartdataurl, collection, storage, jobid);
 
         // Each execution gets its own runid. A root tick starts a new chain run,
         // a successor keeps its lineage (a repeating one gets a new runid per tick).
@@ -1591,7 +1617,11 @@ public class JobRunner {
                 Logger.log("Could not apply result TTL for job >" + jobid + "<: " + ttlex.getLocalizedMessage());
             }
 
-            boolean stoppedMeanwhile = schedule.stopped;
+            boolean stoppedMeanwhile;
+            synchronized (pipelineLock) {
+                schedule.actionFinished = true;
+                stoppedMeanwhile = schedule.stopped;
+            }
             if (stoppedMeanwhile) {
                 // A stop is no failure: keep the result, but replay must not resume it.
                 currun.setRunstate("stopped");
