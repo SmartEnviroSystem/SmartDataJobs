@@ -3,6 +3,7 @@ package de.smartdata.jobs.threads;
 import de.smartdata.jobs.actions.*;
 import de.smartdata.jobs.data.ChainRun;
 import de.smartdata.jobs.data.JobTransaction;
+import de.smartdata.jobs.data.CronTimerMigration;
 import de.smartdata.jobs.data.SmartDataAccessor;
 import de.smartdata.jobs.data.SmartDataAccessorException;
 import de.smartdata.jobs.data.RunRecord;
@@ -23,6 +24,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
@@ -180,7 +182,9 @@ public class JobRunner {
     public synchronized JsonArray startAll(String smartdataurl, String collection, String storage) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
-            this.assignChainIds(acc, storage, collection);
+            if (!new CronTimerMigration(acc, storage, collection).needsMigration()) {
+                this.assignChainIds(acc, storage, collection);
+            }
             return this.schedulePipelines(smartdataurl, collection, storage, acc);
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
@@ -1592,6 +1596,41 @@ public class JobRunner {
 
     private static Long chainidOf(JsonObject edge) {
         return edge.get("chainid") instanceof JsonNumber id ? id.longValue() : null;
+    }
+
+    /** Previews or applies the schema upgrade without starting any jobs. */
+    public synchronized JsonObject migrateCronTimers(String smartdataurl, JsonObject expected)
+            throws SmartDataAccessorException {
+        String storage = "smartmonitoring";
+        String collection = "datajobs";
+        SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+        CronTimerMigration migration = new CronTimerMigration(acc, storage, collection);
+        JobTransaction transaction = JobTransaction.begin();
+        try {
+            migration.checkPrerequisites();
+            acc.lockPipelineMigration(storage, collection);
+            boolean needed = migration.needsMigration();
+            long migratedId = needed ? migrateLinearPipelines(acc, storage, collection) : 0;
+            LocalDateTime anchor = expected == null
+                    ? LocalDateTime.now().withNano(0) : LocalDateTime.parse(expected.getString("anchor"));
+            JsonObject plan = migration.plan(anchor, needed);
+            if (expected != null && !plan.equals(expected)) {
+                throw new IllegalStateException("Die Daten haben sich geändert. Bitte die Vorschau neu laden.");
+            }
+            if (expected != null && needed) {
+                migration.apply(plan);
+                if (migratedId > 0) {
+                    acc.advancePipelineSequence(storage, collection + "_pipelines", migratedId);
+                }
+            }
+            String error = transaction.end(expected != null && needed);
+            if (error != null) {
+                throw new SmartDataAccessorException(error);
+            }
+            return plan;
+        } finally {
+            transaction.end(false);
+        }
     }
 
     /** Converts legacy linear chains before scheduling. */

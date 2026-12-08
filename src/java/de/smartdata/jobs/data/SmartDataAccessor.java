@@ -565,8 +565,12 @@ public class SmartDataAccessor {
         }
     }
 
-    private static String qualifiedTable(String storage, String collection) {
-        return "\"" + storage.replace("\"", "\"\"") + "\".\"" + collection.replace("\"", "\"\"") + "\"";
+    static String qualifiedTable(String storage, String collection) {
+        return quoteIdentifier(storage) + "." + quoteIdentifier(collection);
+    }
+
+    static String quoteIdentifier(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
     /** Serializes legacy conversion with other conversions and writes to the source tables. */

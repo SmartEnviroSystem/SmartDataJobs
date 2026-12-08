@@ -1,6 +1,7 @@
 package de.smartdata.jobs.rest;
 
 import de.fhbielefeld.scl.rest.util.ResponseObjectBuilder;
+import de.fhbielefeld.smartuser.annotations.SmartUserAuth;
 import de.smartdata.jobs.actions.ActionDocumentation;
 import de.smartdata.jobs.threads.JobRunner;
 import de.smartdata.jobs.threads.JobRunnerException;
@@ -10,12 +11,18 @@ import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
+import jakarta.json.JsonString;
+import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
+import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.SecurityContext;
+import java.time.format.DateTimeParseException;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
@@ -134,6 +141,50 @@ public class JobExecutionResource {
             rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
         }
         return rob.toResponse();
+    }
+
+    @GET
+    @Path("/cronMigration")
+    @SmartUserAuth
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response previewCronMigration(@QueryParam("target") String target, @Context SecurityContext security) {
+        return cronMigration(target, null, security);
+    }
+
+    @POST
+    @Path("/cronMigration")
+    @SmartUserAuth
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response applyCronMigration(@QueryParam("target") String target, JsonObject plan,
+            @Context SecurityContext security) {
+        if (plan == null || !(plan.get("anchor") instanceof JsonString)) {
+            return cronError(Response.Status.BAD_REQUEST, "Bitte zuerst die Migrationsvorschau laden.");
+        }
+        return cronMigration(target, plan, security);
+    }
+
+    private Response cronMigration(String target, JsonObject plan, SecurityContext security) {
+        if (security.getUserPrincipal() == null) {
+            return cronError(Response.Status.FORBIDDEN, "Für die Migration ist eine SmartUser-Anmeldung erforderlich.");
+        }
+        if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
+            return cronError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
+        }
+        try {
+            return Response.ok(jobrunner.migrateCronTimers("/" + target, plan))
+                    .header("Cache-Control", "no-store").build();
+        } catch (DateTimeParseException ex) {
+            return cronError(Response.Status.BAD_REQUEST, "Ungültiger Zeitpunkt. Bitte die Vorschau neu laden.");
+        } catch (IllegalStateException ex) {
+            return cronError(Response.Status.CONFLICT, ex.getMessage());
+        } catch (SmartDataAccessorException ex) {
+            return cronError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
+        }
+    }
+
+    private static Response cronError(Response.Status status, String message) {
+        return Response.status(status).entity(Json.createObjectBuilder().add("error", message).build()).build();
     }
 
     @GET
