@@ -68,6 +68,7 @@ public class CheckNetAction extends AbstractNetworkAction {
 
         JsonObjectBuilder p1 = Json.createObjectBuilder();
         p1.add("name", "url");
+        p1.add("effect", "read");
         p1.add("type", "url");
         p1.add("description", "URL where the check shoud be done. Currently supported are http(s) and ftp.");
         p1.add("optional", false);

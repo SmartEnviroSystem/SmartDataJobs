@@ -60,6 +60,7 @@ public class MailAction extends Action {
         jab.add(p1);
         JsonObjectBuilder p2 = Json.createObjectBuilder();
         p2.add("name", "reciver");
+        p2.add("effect", "send");
         p2.add("type", "email");
         p2.add("description", "Recivers email address. More emails may be added seperated by comata.");
         p2.add("optional", false);

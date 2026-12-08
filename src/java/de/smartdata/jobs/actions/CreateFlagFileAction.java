@@ -34,6 +34,7 @@ public class CreateFlagFileAction extends Action {
         return Json.createArrayBuilder()
                 .add(Json.createObjectBuilder()
                         .add("name", "file_path")
+                        .add("effect", "file")
                         .add("type", "string")
                         .add("description", "Path where the flag file should be created")
                         .add("optional", false))

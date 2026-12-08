@@ -44,6 +44,7 @@ public class ReadDataAction extends AbstractNetworkAction {
         return Json.createArrayBuilder()
                 .add(Json.createObjectBuilder()
                         .add("name", "url")
+                        .add("effect", "read")
                         .add("type", "url")
                         .add("description", "Target REST API URL (http/https).")
                         .add("optional", true))
@@ -54,6 +55,7 @@ public class ReadDataAction extends AbstractNetworkAction {
                         .add("optional", true))
                 .add(Json.createObjectBuilder()
                         .add("name", "collection")
+                        .add("effect", "read")
                         .add("type", "collection")
                         .add("description", "Target collection (when useing Smartdata).")
                         .add("optional", true))
@@ -130,6 +132,9 @@ public class ReadDataAction extends AbstractNetworkAction {
         }
         if (params.containsKey("urlparams")) {
             this.urlParams = params.getString("urlparams");
+        }
+        if (this.smartdataurl != null) {
+            this.urlParams = smartDataParams(params).toString();
         }
 
         this.preJobField = params.getString("prejobfield", null);

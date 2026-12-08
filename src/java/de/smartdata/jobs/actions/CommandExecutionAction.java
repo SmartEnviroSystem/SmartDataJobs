@@ -38,6 +38,7 @@ public class CommandExecutionAction extends Action {
 
         JsonObjectBuilder p1 = Json.createObjectBuilder();
         p1.add("name", "command");
+        p1.add("effect", "exec");
         p1.add("type", "string");
         p1.add("description", "Command line command (e.g. sh or powershell call)");
         p1.add("optional", false);

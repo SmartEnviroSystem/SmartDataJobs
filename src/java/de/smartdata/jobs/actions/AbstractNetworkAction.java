@@ -5,8 +5,10 @@ import de.fhbielefeld.scl.logger.message.Message;
 import de.fhbielefeld.scl.logger.message.MessageLevel;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
+import jakarta.json.JsonException;
 import jakarta.json.JsonNumber;
 import jakarta.json.JsonObject;
+import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonReader;
 import jakarta.json.JsonString;
 import jakarta.json.JsonValue;
@@ -33,6 +35,44 @@ import java.util.regex.Matcher;
 public abstract class AbstractNetworkAction extends Action {
 
     protected String urlParams;
+
+    /** urlparams of a SmartData call, with the storage and collection params taking precedence. */
+    protected static JsonObject smartDataParams(JsonObject params) throws ActionConfigurationException {
+        JsonObjectBuilder merged = Json.createObjectBuilder();
+        String raw = params.getString("urlparams", null);
+        if (raw != null && !raw.isBlank()) {
+            try (JsonReader reader = Json.createReader(new StringReader(raw))) {
+                merged.addAll(Json.createObjectBuilder(reader.readObject()));
+            } catch (JsonException | IllegalStateException ex) {
+                throw new ActionConfigurationException("Parameter >urlparams< is no JSON object: " + ex.getLocalizedMessage());
+            }
+        }
+        for (String key : new String[]{"storage", "collection"}) {
+            if (params.containsKey(key)) {
+                merged.add(key, params.get(key));
+            }
+        }
+        return merged.build();
+    }
+
+    @Override
+    public JsonArray getEffects(JsonObject params) {
+        if (params != null && params.containsKey("smartdataurl")) {
+            try {
+                JsonObject target = smartDataParams(params);
+                JsonObjectBuilder withTarget = Json.createObjectBuilder(params);
+                for (String key : new String[]{"storage", "collection"}) {
+                    if (target.containsKey(key)) {
+                        withTarget.add(key, target.get(key));
+                    }
+                }
+                params = withTarget.build();
+            } catch (ActionConfigurationException ex) {
+                // a broken urlparams is reported when the job runs
+            }
+        }
+        return super.getEffects(params);
+    }
 
     public String buildQueryParams(String urlParamsJson) throws UnsupportedEncodingException {
         Map<String, List<String>> paramMap = new LinkedHashMap<>();

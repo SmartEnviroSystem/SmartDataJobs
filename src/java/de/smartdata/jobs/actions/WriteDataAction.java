@@ -47,6 +47,7 @@ public class WriteDataAction extends AbstractNetworkAction {
         return Json.createArrayBuilder()
                 .add(Json.createObjectBuilder()
                         .add("name", "url")
+                        .add("effect", "write")
                         .add("type", "url")
                         .add("description", "Target REST API URL (http/https).")
                         .add("optional", true))
@@ -57,6 +58,7 @@ public class WriteDataAction extends AbstractNetworkAction {
                         .add("optional", true))
                 .add(Json.createObjectBuilder()
                         .add("name", "collection")
+                        .add("effect", "write")
                         .add("type", "collection")
                         .add("description", "Target collection (when useing Smartdata).")
                         .add("optional", true))
@@ -97,6 +99,7 @@ public class WriteDataAction extends AbstractNetworkAction {
                         .add("optional", true))
                 .add(Json.createObjectBuilder()
                         .add("name", "syncedField")
+                        .add("effect", "mark")
                         .add("type", "string")
                         .add("description", "Name of the field in the original datasets that should be set to true when dataset was succsessfully written.")
                         .add("optional", true))
@@ -136,6 +139,9 @@ public class WriteDataAction extends AbstractNetworkAction {
 
         if (params.containsKey("urlparams")) {
             urlParams = params.getString("urlparams");
+        }
+        if (this.smartdataurl != null) {
+            this.urlParams = smartDataParams(params).toString();
         }
 
         this.preJobField = params.getString("prejobfield", null);

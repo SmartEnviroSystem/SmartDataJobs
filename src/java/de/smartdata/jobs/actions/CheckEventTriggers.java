@@ -27,6 +27,7 @@ public class CheckEventTriggers extends Action {
                 )
                 .add(Json.createObjectBuilder()
                         .add("name", "sensor_table")
+                        .add("effect", "read")
                         .add("type", "string")
                         .add("description", "Sensor-Table name of the checked Object")
                         .add("optional", false)

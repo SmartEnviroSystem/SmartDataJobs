@@ -20,6 +20,7 @@ public class SendNotificationAction extends Action {
         return Json.createArrayBuilder()
                 .add(Json.createObjectBuilder()
                         .add("name", "trigger_id")
+                        .add("effect", "send")
                         .add("type", "int")
                         .add("description", "Trigger that will be handled in the Job that executes this Action")
                         .add("optional", false)).build();

@@ -64,6 +64,35 @@ public abstract class Action implements Callable<JsonObject> {
     public abstract void setParams(JsonObject params) throws ActionConfigurationException;
 
     /**
+     * Side effects of a job with these params, derived from the params whose
+     * description carries an "effect" (read, write, delete, mark, file, exec, send).
+     * A collection param takes its storage from the param named by "storageparam", default storage.
+     */
+    public JsonArray getEffects(JsonObject params) {
+        JsonArrayBuilder effects = Json.createArrayBuilder();
+        if (params == null) {
+            return effects.build();
+        }
+        for (JsonObject param : getParamsDescription().getValuesAs(JsonObject.class)) {
+            String kind = param.getString("effect", null);
+            String name = param.getString("name");
+            if (kind == null || !params.containsKey(name)) {
+                continue;
+            }
+            JsonObjectBuilder effect = Json.createObjectBuilder().add("kind", kind).add("param", name);
+            if ("collection".equals(param.getString("type", null))) {
+                effect.add("smartdataurl", params.getOrDefault("smartdataurl", JsonValue.NULL))
+                        .add("storage", params.getOrDefault(param.getString("storageparam", "storage"), Json.createValue("public")))
+                        .add("collection", params.get(name));
+            } else {
+                effect.add("value", params.get(name));
+            }
+            effects.add(effect);
+        }
+        return effects.build();
+    }
+
+    /**
      * Executes the action and returns the result.
      *
      * @return Action execution result

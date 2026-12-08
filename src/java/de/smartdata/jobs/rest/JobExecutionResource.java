@@ -469,6 +469,46 @@ public class JobExecutionResource {
     }
 
     @GET
+    @Path("/effects")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Declared side effects of jobs",
+            description = "Lists for each job what it reads, writes, deletes, marks, creates as file, executes or sends, "
+                    + "derived from its params. SmartData effects carry smartdataurl, storage and collection, "
+                    + "all others the param value.")
+    @APIResponse(responseCode = "200", description = "Effects per job",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"list\":[{\"id\":7,\"name\":\"store\",\"action\":\"WriteData\",\"effects\":[{\"kind\":\"write\","
+                            + "\"param\":\"collection\",\"smartdataurl\":\"/SmartData\",\"storage\":\"smartmonitoring\",\"collection\":\"data_1\"}]}]}"))
+    @APIResponse(responseCode = "500", description = "Could not read the jobs")
+    public Response effects(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Only this job") @QueryParam("id") Long id) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        try {
+            rob.add("list", jobrunner.getEffects(smartdataurl, collection, storage, id));
+            rob.setStatus(Response.Status.OK);
+        } catch (SmartDataAccessorException ex) {
+            rob.addException(ex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponse();
+    }
+
+    @GET
     @Path("/stopAll")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "stopAll", description = "Stops all running jobs.")

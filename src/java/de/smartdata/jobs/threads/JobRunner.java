@@ -1373,6 +1373,34 @@ public class JobRunner {
         return new ReplayJob(jobs.isEmpty() ? null : jobs.getJsonObject(0), outgoing);
     }
 
+    /** Declared side effects of every job, or of one job when jobid is given. */
+    public JsonArray getEffects(String smartdataurl, String collection, String storage, Long jobid) throws SmartDataAccessorException {
+        SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+        String filter = jobid == null ? null : "id,eq," + jobid;
+        JsonArray jobs = acc.fetchData(storage, collection, null, filter, null, null, null, null, null, Json.createObjectBuilder());
+        JsonArrayBuilder effects = Json.createArrayBuilder();
+        for (JsonObject job : jobs.getValuesAs(JsonObject.class)) {
+            JsonObjectBuilder entry = Json.createObjectBuilder()
+                    .add("id", job.get("id"))
+                    .add("name", job.getOrDefault("name", JsonValue.NULL))
+                    .add("action", job.getOrDefault("action", JsonValue.NULL));
+            Action action = getJobAction(job);
+            JsonArray params = acc.fetchData(storage, collection + "_params", null, "datajob_id,eq," + job.getInt("id"), null, null, null, null, null, Json.createObjectBuilder());
+            JsonObjectBuilder paramErrors = Json.createObjectBuilder();
+            JsonObject paramobj = loadJobParams(params, paramErrors);
+            if (action == null) {
+                entry.add("error", "There is no action with name >" + job.getString("action", "") + "< implemented.");
+            } else if (paramobj == null) {
+                entry.add("error", "Job is misconfigured: at least one parameter could not be loaded.");
+                paramErrors.build().forEach(entry::add);
+            } else {
+                entry.add("effects", action.getEffects(paramobj));
+            }
+            effects.add(entry);
+        }
+        return effects.build();
+    }
+
     private Action getJobAction(JsonObject job) {
         Action jobsaction;
         String actionname = job.getString("action", null);
