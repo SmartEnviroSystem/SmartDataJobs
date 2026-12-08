@@ -839,8 +839,27 @@ public class JobRunner {
             JsonObjectBuilder result = Json.createObjectBuilder();
             // Jobs array from database
             JsonArray chainedjobs = acc.fetchData(storage, collection + "_edges", null, "pre_job_id,eq," + pre_job_id, null, null, null, null, null, result);
-            for (int i = 0; i < chainedjobs.size(); i++) {
-                JsonObject jobparam = chainedjobs.getJsonObject(i);
+            JsonObject resultObj = jobinfo.getJsonObject("result");
+            boolean preFailed = resultObj != null && RunOutcome.from(resultObj).isError();
+
+            // Apply the chain-wide failure policy before any successor can start.
+            if (preFailed) {
+                for (JsonObject edge : chainedjobs.getValuesAs(JsonObject.class)) {
+                    if (parentrun.getChainid().equals(chainidOf(edge)) && edge.getBoolean("active")
+                            && "fail".equals(edge.getString("onerror", "skip"))) {
+                        parentrun.getChainRun().stop();
+                        long successorId = edge.getJsonNumber("post_job_id").longValue();
+                        Logger.log("Stopped chain run because the predecessor failed and edge to job >" + successorId + "< has onerror=fail.");
+                        results.add("Stopped chain run because the predecessor failed and edge to job >" + successorId + "< has onerror=fail.");
+                        return results;
+                    }
+                }
+            }
+
+            for (JsonObject jobparam : chainedjobs.getValuesAs(JsonObject.class)) {
+                if (parentrun.getChainRun().isStopped()) {
+                    break;
+                }
                 Long post_job_id = jobparam.getJsonNumber("post_job_id").longValue();
                 if (!parentrun.getChainid().equals(chainidOf(jobparam))) {
                     continue;
@@ -863,16 +882,9 @@ public class JobRunner {
                 // failed state. Only onerror=fail actively stops the chain run
                 // when the predecessor failed; onerror=run forces the successor
                 // to start despite the failure (compensation/cleanup job).
-                JsonObject resultObj = jobinfo.getJsonObject("result");
-                boolean preFailed = resultObj != null && RunOutcome.from(resultObj).isError();
                 if (("success".equals(runon) && preFailed) || ("error".equals(runon) && !preFailed)) {
                     results.add("Did not execute chained job >" + post_job_id + "< because the edge runs on " + runon + ".");
                     continue;
-                }
-                if (preFailed && "fail".equals(onerror)) {
-                    Logger.log("Did not start chained job >" + post_job_id + "< and stopped chain run because onerror=fail (predecessor failed).");
-                    results.add("Did not execute chained job >" + post_job_id + "< because predecessor failed and onerror=fail stops the chain run.");
-                    return results; // stop the whole chain run
                 }
                 boolean forceStartOnError = preFailed && "run".equals(onerror);
 

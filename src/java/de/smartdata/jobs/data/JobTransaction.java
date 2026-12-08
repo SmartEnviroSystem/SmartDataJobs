@@ -42,7 +42,16 @@ public final class JobTransaction {
         Connection con = tx.connections.get(jndi);
         if (con == null) {
             con = ds.getConnection();
-            con.setAutoCommit(false);
+            try {
+                con.setAutoCommit(false);
+            } catch (SQLException ex) {
+                try {
+                    con.close();
+                } catch (SQLException closeError) {
+                    ex.addSuppressed(closeError);
+                }
+                throw ex;
+            }
             tx.connections.put(jndi, con);
         }
         return unclosable(con);
@@ -51,7 +60,7 @@ public final class JobTransaction {
     /**
      * Commits or rolls back and releases the connections.
      *
-     * @return null, or the reason why the commit failed
+     * @return null, or the first commit or rollback failure
      */
     public String end(boolean commit) {
         if (ended) {
@@ -61,25 +70,53 @@ public final class JobTransaction {
         CURRENT.remove();
         String error = null;
         for (Connection con : connections.values()) {
+            boolean commitConnection = commit && error == null;
+            boolean completed = false;
             try {
-                if (commit && error == null) {
+                if (commitConnection) {
                     con.commit();
                 } else {
                     con.rollback();
                 }
+                completed = true;
             } catch (SQLException ex) {
-                error = "Could not " + (commit ? "commit" : "roll back") + " the job's database changes: " + ex.getLocalizedMessage();
-                Logger.log(error);
-            } finally {
-                try {
-                    con.setAutoCommit(true);
-                    con.close();
-                } catch (SQLException ex) {
-                    Logger.log("Could not release a job transaction connection: " + ex.getLocalizedMessage());
+                String message = "Could not " + (commitConnection ? "commit" : "roll back") + " the job's database changes: " + ex.getLocalizedMessage();
+                Logger.log(message);
+                if (error == null) {
+                    error = message;
                 }
+                if (commitConnection) {
+                    try {
+                        con.rollback();
+                        completed = true;
+                    } catch (SQLException rollbackError) {
+                        Logger.log("Could not roll back after a failed commit: " + rollbackError.getLocalizedMessage());
+                    }
+                }
+            } finally {
+                release(con, completed);
             }
         }
         return error;
+    }
+
+    private static void release(Connection con, boolean completed) {
+        try {
+            if (completed) {
+                con.setAutoCommit(true);
+            } else {
+                // Changing auto-commit could commit an open transaction.
+                con.abort(Runnable::run);
+            }
+        } catch (SQLException ex) {
+            Logger.log("Could not reset or abort a job transaction connection: " + ex.getLocalizedMessage());
+        } finally {
+            try {
+                con.close();
+            } catch (SQLException ex) {
+                Logger.log("Could not release a job transaction connection: " + ex.getLocalizedMessage());
+            }
+        }
     }
 
     private static Connection unclosable(Connection con) {
