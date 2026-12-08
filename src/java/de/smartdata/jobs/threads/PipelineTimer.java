@@ -1,6 +1,7 @@
 package de.smartdata.jobs.threads;
 
 import de.ngi.restutils.DateTimeParser;
+import jakarta.json.JsonNumber;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonString;
 import java.time.ZoneId;
@@ -15,6 +16,9 @@ record PipelineTimer(CronExpression cron, ZonedDateTime start, ZonedDateTime sto
             return null;
         }
         String cron = text(pipeline, "timercron");
+        if (cron == null && pipeline.get("timerrepeatsecs") instanceof JsonNumber seconds && seconds.intValue() > 0) {
+            throw new IllegalArgumentException("Convert the legacy interval to cron in Admin Setup before scheduling.");
+        }
         return new PipelineTimer(cron != null ? CronExpression.parse(cron) : null,
                 time(pipeline, "timerstart"), time(pipeline, "timerstop"));
     }

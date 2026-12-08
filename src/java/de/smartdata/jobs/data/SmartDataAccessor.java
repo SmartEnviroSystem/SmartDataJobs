@@ -569,6 +569,37 @@ public class SmartDataAccessor {
         return "\"" + storage.replace("\"", "\"\"") + "\".\"" + collection.replace("\"", "\"\"") + "\"";
     }
 
+    /** Serializes legacy conversion with other conversions and writes to the source tables. */
+    public void lockPipelineMigration(String storage, String collection) throws SmartDataAccessorException {
+        String tables = qualifiedTable(storage, collection + "_pipelines") + ", "
+                + qualifiedTable(storage, collection + "_edges") + ", " + qualifiedTable(storage, collection);
+        try (Connection con = getConnection()) {
+            if (con == null || con.getAutoCommit()) {
+                throw new SmartDataAccessorException("Pipeline migration requires a JDBC transaction.");
+            }
+            try (PreparedStatement stmt = con.prepareStatement("LOCK TABLE " + tables + " IN SHARE ROW EXCLUSIVE MODE")) {
+                stmt.execute();
+            }
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Could not lock tables for pipeline migration: " + ex.getMessage());
+        }
+    }
+
+    /** Reserves explicitly assigned legacy and preset IDs before normal inserts resume. */
+    public void advancePipelineSequence(String storage, String table, long maxId) throws SmartDataAccessorException {
+        String sql = "SELECT setval(seq, greatest(nextval(seq), ?)) "
+                + "FROM (SELECT pg_get_serial_sequence(?, 'id')::regclass AS seq) AS pipeline_sequence "
+                + "WHERE seq IS NOT NULL";
+        try (Connection con = getConnection();
+                PreparedStatement stmt = con.prepareStatement(sql)) {
+            stmt.setLong(1, maxId);
+            stmt.setString(2, qualifiedTable(storage, table));
+            stmt.execute();
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Could not advance the pipeline ID sequence: " + ex.getMessage());
+        }
+    }
+
     /** Fetch only the most recent independent execution per job, including legacy rows without a chain ID. */
     public Map<Long, JsonObject> latestStandaloneLogs(String storage, String collection, List<JsonObject> jobs)
             throws SmartDataAccessorException {
