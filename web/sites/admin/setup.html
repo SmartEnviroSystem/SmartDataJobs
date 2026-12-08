@@ -29,6 +29,11 @@
                 <div id="select_target" swa="Select FROM ../../{{api_name_lc}}/system/apps WHERE filter=type,eq,SmartData"></div>
                 <div id="adm_schema_updates" aria-live="polite"></div>
                 <div id="adm_presets" hidden data-swa="PresetManager FROM ../../data/admin/presets/base.json"></div>
+                <section id="adm_cron_migration" class="uk-margin" hidden>
+                    <h2 class="uk-h4">Pipeline-Timer auf Cron umstellen</h2>
+                    <button type="button" class="uk-button uk-button-default uk-button-small" data-preview>Vorschau laden</button>
+                    <div data-result class="uk-margin-small-top" aria-live="polite"></div>
+                </section>
             </li>
         </ul>
     </body>

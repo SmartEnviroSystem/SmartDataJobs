@@ -12,6 +12,7 @@ document.addEventListener('swac_select_target_selection_changed', async function
     updatesElem.replaceChildren();
     const presetsElem = document.querySelector('#adm_presets');
     presetsElem.hidden = !source;
+    setupCronMigration(source);
     if (!source) {
         return;
     }
@@ -123,4 +124,108 @@ async function showSchemaUpdates(container, presetsElem, targetUrl) {
     } catch (error) {
         results.textContent = `Preset konnte nicht geprüft werden. ${error.message}`;
     }
+}
+
+function setupCronMigration(source) {
+    const section = document.querySelector('#adm_cron_migration');
+    const preview = section.querySelector('[data-preview]');
+    const result = section.querySelector('[data-result]');
+    section.hidden = !source;
+    preview.disabled = false;
+    preview.onclick = null;
+    result.replaceChildren();
+    if (!source) {
+        return;
+    }
+
+    const url = new URL('../../smartdatajobs/jobexecution/cronMigration', document.baseURI);
+    url.searchParams.set('target', source);
+
+    async function request(plan) {
+        const response = await fetch(url, plan ? {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(plan)
+        } : { cache: 'no-store' });
+        const data = await response.json().catch(() => null);
+        if (!response.ok) {
+            throw new Error(data?.error || data?.errors?.join(' ') || `HTTP ${response.status}`);
+        }
+        return data;
+    }
+
+    async function loadPreview() {
+        preview.disabled = true;
+        result.textContent = 'Vorschau wird geladen …';
+        try {
+            const plan = await request();
+            if (preview.onclick !== loadPreview) {
+                return;
+            }
+            result.replaceChildren();
+            if (!plan.needed) {
+                result.textContent = 'Das Cron-Schema ist bereits aktuell.';
+                return;
+            }
+            if (plan.unassigned.length) {
+                result.textContent = 'Ordne zuerst diese Verbindungen einer Pipeline zu: ' + plan.unassigned.join(', ');
+                return;
+            }
+            appendMigrationList(result, 'Wiederkehrende Pipeline-Timer', plan.timers.map(timer =>
+                `${timer.name} (#${timer.id}): ${timer.seconds} s → ${timer.cron} (${timer.cadence} s)`));
+            appendMigrationList(result, 'Diese Job-Timer entfallen', plan.standalone.map(timer =>
+                `${timer.name} (#${timer.id})${timer.seconds ? ', alle ' + timer.seconds + ' s' : ''}${timer.start ? ', Start ' + timer.start : ''}`));
+            const apply = document.createElement('button');
+            apply.type = 'button';
+            apply.className = 'uk-button uk-button-primary uk-button-small';
+            apply.textContent = 'Migration anwenden';
+            result.append(apply);
+            apply.onclick = async () => {
+                if (!window.confirm('Timer umstellen und die alten Timer-Spalten entfernen?')) {
+                    return;
+                }
+                apply.disabled = true;
+                preview.disabled = true;
+                try {
+                    await request(plan);
+                    if (preview.onclick === loadPreview) {
+                        result.textContent = 'Cron-Migration abgeschlossen. Die Timer werden beim nächsten StartAll eingeplant.';
+                    }
+                } catch (error) {
+                    if (preview.onclick === loadPreview) {
+                        result.textContent = error.message;
+                    }
+                } finally {
+                    if (preview.onclick === loadPreview) {
+                        preview.disabled = false;
+                    }
+                }
+            };
+        } catch (error) {
+            if (preview.onclick === loadPreview) {
+                result.textContent = error.message;
+            }
+        } finally {
+            if (preview.onclick === loadPreview) {
+                preview.disabled = false;
+            }
+        }
+    }
+
+    preview.onclick = loadPreview;
+}
+
+function appendMigrationList(container, title, entries) {
+    if (!entries.length) {
+        return;
+    }
+    const heading = document.createElement('strong');
+    heading.textContent = title;
+    const list = document.createElement('ul');
+    for (const entry of entries) {
+        const item = document.createElement('li');
+        item.textContent = entry;
+        list.append(item);
+    }
+    container.append(heading, list);
 }
