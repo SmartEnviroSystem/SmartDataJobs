@@ -2,6 +2,7 @@ package de.smartdata.jobs.threads;
 
 import de.smartdata.jobs.actions.*;
 import de.smartdata.jobs.data.ChainRun;
+import de.smartdata.jobs.data.JobTransaction;
 import de.smartdata.jobs.data.SmartDataAccessor;
 import de.smartdata.jobs.data.SmartDataAccessorException;
 import de.smartdata.jobs.data.RunRecord;
@@ -1531,6 +1532,7 @@ public class JobRunner {
             currun.setRunstate("running");
             long startTime = System.currentTimeMillis();
             JsonObject result;
+            JobTransaction tx = JobTransaction.begin();
             try {
                 jobsaction.setRun(currun);
                 result = jobsaction.call();
@@ -1541,6 +1543,10 @@ public class JobRunner {
                         .add("state", "error")
                         .add("error", actionEx.getClass().getSimpleName() + " occured: " + JSONFormatter.escapeForJson(actionEx.getLocalizedMessage()))
                         .build();
+            }
+            String txError = tx.end(!RunOutcome.from(result).isError());
+            if (txError != null) {
+                result = Json.createObjectBuilder(result).add("state", "failed").add("statemsg", txError).build();
             }
             currun.setDurationms(System.currentTimeMillis() - startTime);
 

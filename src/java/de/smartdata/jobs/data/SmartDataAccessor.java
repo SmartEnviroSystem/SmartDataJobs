@@ -101,7 +101,8 @@ public class SmartDataAccessor {
             return null;
         }
         try {
-            return this.ds.getConnection();
+            Connection tx = JobTransaction.connection(this.jndi, this.ds);
+            return tx != null ? tx : this.ds.getConnection();
         } catch (SQLException ex) {
             Message msg = new Message("", MessageLevel.ERROR, "Could not conntect to database: " + ex.getLocalizedMessage());
             Logger.addMessage(msg);
