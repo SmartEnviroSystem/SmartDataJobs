@@ -18,10 +18,8 @@ import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
-import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.SecurityContext;
 import java.time.format.DateTimeParseException;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
@@ -147,8 +145,8 @@ public class JobExecutionResource {
     @Path("/cronMigration")
     @SmartUserAuth
     @Produces(MediaType.APPLICATION_JSON)
-    public Response previewCronMigration(@QueryParam("target") String target, @Context SecurityContext security) {
-        return cronMigration(target, null, security);
+    public Response previewCronMigration(@QueryParam("target") String target) {
+        return cronMigration(target, null);
     }
 
     @POST
@@ -156,18 +154,14 @@ public class JobExecutionResource {
     @SmartUserAuth
     @Consumes(MediaType.APPLICATION_JSON)
     @Produces(MediaType.APPLICATION_JSON)
-    public Response applyCronMigration(@QueryParam("target") String target, JsonObject plan,
-            @Context SecurityContext security) {
+    public Response applyCronMigration(@QueryParam("target") String target, JsonObject plan) {
         if (plan == null || !(plan.get("anchor") instanceof JsonString)) {
             return cronError(Response.Status.BAD_REQUEST, "Bitte zuerst die Migrationsvorschau laden.");
         }
-        return cronMigration(target, plan, security);
+        return cronMigration(target, plan);
     }
 
-    private Response cronMigration(String target, JsonObject plan, SecurityContext security) {
-        if (security.getUserPrincipal() == null) {
-            return cronError(Response.Status.FORBIDDEN, "Für die Migration ist eine SmartUser-Anmeldung erforderlich.");
-        }
+    private Response cronMigration(String target, JsonObject plan) {
         if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
             return cronError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
         }
