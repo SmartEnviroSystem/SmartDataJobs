@@ -409,6 +409,12 @@
                             },
                             {
                                 "isNullable": false,
+                                "name": "runon",
+                                "type": "varchar",
+                                "default": "always"
+                            },
+                            {
+                                "isNullable": false,
                                 "name": "reuseallowed",
                                 "type": "bool",
                                 "default": false

@@ -852,6 +852,7 @@ public class JobRunner {
                 String checkvalue = jobparam.getString("checkvalue", null);
                 String checkchanged = jobparam.getString("checkchanged", null);
                 String onerror = jobparam.getString("onerror", "skip");
+                String runon = jobparam.getString("runon", "always");
                 Logger.log("Checking checkkey >" + checkkey + "< for checkvalue >" + checkvalue + "< and checkchanged >" + checkchanged + "<");
 
                 // --- onerror policy (replay-fields.md 3.3) ---------------
@@ -863,6 +864,10 @@ public class JobRunner {
                 // to start despite the failure (compensation/cleanup job).
                 JsonObject resultObj = jobinfo.getJsonObject("result");
                 boolean preFailed = resultObj != null && RunOutcome.from(resultObj).isError();
+                if (("success".equals(runon) && preFailed) || ("error".equals(runon) && !preFailed)) {
+                    results.add("Did not execute chained job >" + post_job_id + "< because the edge runs on " + runon + ".");
+                    continue;
+                }
                 if (preFailed && "fail".equals(onerror)) {
                     Logger.log("Did not start chained job >" + post_job_id + "< and stopped chain run because onerror=fail (predecessor failed).");
                     results.add("Did not execute chained job >" + post_job_id + "< because predecessor failed and onerror=fail stops the chain run.");
