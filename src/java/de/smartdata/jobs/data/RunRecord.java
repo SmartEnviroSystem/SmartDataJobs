@@ -178,16 +178,4 @@ public class RunRecord {
             chainRun.closed();
         }
     }
-
-    /** A new run with the same lineage and input. */
-    public RunRecord nextRun() {
-        RunRecord next = chainRun.add(UUID.randomUUID(), jobid);
-        next.parentrunid = parentrunid;
-        next.step = step;
-        next.attempt = attempt;
-        next.input = input;
-        next.inputhash = inputhash;
-        next.inputfromrunid = inputfromrunid;
-        return next;
-    }
 }

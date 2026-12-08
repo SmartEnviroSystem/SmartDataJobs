@@ -74,18 +74,6 @@
                                 "type": "bool"
                             },
                             {
-                                "name": "start",
-                                "type": "timestamp"
-                            },
-                            {
-                                "name": "stop",
-                                "type": "timestamp"
-                            },
-                            {
-                                "name": "repeatsecs",
-                                "type": "int4"
-                            },
-                            {
                                 "name": "priority",
                                 "type": "int4"
                             },
@@ -328,8 +316,8 @@
                                 "type": "timestamp"
                             },
                             {
-                                "name": "timerrepeatsecs",
-                                "type": "int4"
+                                "name": "timercron",
+                                "type": "varchar"
                             },
                             {
                                 "name": "priority",
@@ -647,9 +635,6 @@
                             "desc": "Gets the BME280 sensor data (Air temperature, pressure, humidity)",
                             "action": "CommandExecution",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.201Z",
-                            "stop": null,
-                            "repeatsecs": 25,
                             "priority": 1
                         },
                         {
@@ -658,9 +643,6 @@
                             "desc": "Gets the ds18b20 sensor data (Temperature)",
                             "action": "CommandExecution",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.201Z",
-                            "stop": null,
-                            "repeatsecs": 25,
                             "priority": 1
                         },
                         {
@@ -669,9 +651,6 @@
                             "desc": "Gets the SDS011 sensor data (Fine dust)",
                             "action": "CommandExecution",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.201Z",
-                            "stop": null,
-                            "repeatsecs": 25,
                             "priority": 1
                         },
                         {
@@ -680,9 +659,6 @@
                             "desc": "Gets the T6613 sensor data (Co2)",
                             "action": "CommandExecution",
                             "active": false,
-                            "start": "2025-06-18T14:55:00.201Z",
-                            "stop": null,
-                            "repeatsecs": 25,
                             "priority": 1
                         },
                         {
@@ -691,9 +667,6 @@
                             "desc": "Gets the GPS data from smartphone or gps stick",
                             "action": "CommandExecution",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.201Z",
-                            "stop": null,
-                            "repeatsecs": 25,
                             "priority": 1
                         },
                         {
@@ -702,7 +675,6 @@
                             "desc": "Collects data from log for table sensordata",
                             "action": "ReadData",
                             "active": false,
-                            "stop": null,
                             "priority": 0
                         },
                         {
@@ -711,7 +683,6 @@
                             "desc": "Sends collected data to table sensordata",
                             "action": "WriteData",
                             "active": false,
-                            "stop": null,
                             "priority": 0
                         },
                         {
@@ -720,7 +691,6 @@
                             "desc": "Checks if the HSBI server is reachable",
                             "action": "CheckNet",
                             "active": false,
-                            "stop": null,
                             "priority": 0
                         },
                         {
@@ -729,9 +699,6 @@
                             "desc": "Get local saved sensors data for sending to HSBI server",
                             "action": "ReadData",
                             "active": false,
-                            "start": null,
-                            "stop": null,
-                            "repeatsecs": null,
                             "priority": 0
                         },
                         {
@@ -740,9 +707,6 @@
                             "desc": "Sends data to HSBI Server",
                             "action": "WriteData",
                             "active": false,
-                            "start": null,
-                            "stop": null,
-                            "repeatsecs": null,
                             "priority": 0
                         },
                         {
@@ -751,9 +715,6 @@
                             "desc": "Gets data from all connected sensors",
                             "action": "CommandExecution",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.507Z",
-                            "stop": null,
-                            "repeatsecs": null,
                             "priority": 1
                         },
                         {
@@ -762,9 +723,6 @@
                             "desc": "Gets the measurement ID (MAC_DATE_Nr)",
                             "action": "CommandExecution",
                             "active": false,
-                            "start": "2025-07-01T08:00:00.507Z",
-                            "stop": null,
-                            "repeatsecs": 25,
                             "priority": 1
                         },
                         {
@@ -773,9 +731,6 @@
                             "desc": "Sends a Response to identify, when the synchronisation process is finished",
                             "action": "WriteData",
                             "active": false,
-                            "start": null,
-                            "stop": null,
-                            "repeatsecs": null,
                             "priority": 0
                         },
                         {
@@ -784,9 +739,6 @@
                             "desc": "Create file with measurement id",
                             "action": "CreateFlagFile",
                             "active": false,
-                            "start": null,
-                            "stop": null,
-                            "repeatsecs": null,
                             "priority": 0
                         },
                         {
@@ -795,9 +747,6 @@
                             "desc": "Delete all data that are synchd and old then 14 days",
                             "action": "DeleteData",
                             "active": false,
-                            "start": null,
-                            "stop": null,
-                            "repeatsecs": null,
                             "priority": 0
                         },
                         {
@@ -806,9 +755,6 @@
                             "desc": "Delete all data that are processed and old then 14 days",
                             "action": "DeleteData",
                             "active": false,
-                            "start": null,
-                            "stop": null,
-                            "repeatsecs": null,
                             "priority": 0
                         }
                     ]
@@ -824,7 +770,7 @@
                             "desc": "Aggregates the local sensor readings and writes them to the local database.",
                             "timerenabled": false,
                             "timerstart": "2025-07-01T08:00:00.507Z",
-                            "timerrepeatsecs": 45,
+                            "timercron": "* * * * *",
                             "priority": 0,
                             "startjob_id": 6
                         },
@@ -834,7 +780,7 @@
                             "desc": "When the HSBI server is reachable, sends the local sensor data and confirms the synchronisation.",
                             "timerenabled": false,
                             "timerstart": "2025-07-01T08:00:00.507Z",
-                            "timerrepeatsecs": 65,
+                            "timercron": "* * * * *",
                             "priority": 0,
                             "startjob_id": 8
                         }

@@ -6,6 +6,8 @@ import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonReader;
 import java.io.StringReader;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Set;
@@ -25,7 +27,7 @@ public final class ResultReusePolicy {
     private ResultReusePolicy() {}
 
     public static Decision decide(JsonObject parent, JsonObject successor, JsonObject job,
-                                  JsonObject edge, Instant now) {
+                                  JsonObject edge, PipelineTimer timer, Instant now) {
         if (edge == null || !edge.getBoolean("active", false)) {
             return rerun("no unique active chain edge");
         }
@@ -68,22 +70,23 @@ public final class ResultReusePolicy {
         if (ttl == 0 || ttl < -1) {
             return rerun("TTL does not permit reuse");
         }
-        if ("schedule".equalsIgnoreCase(basis)) {
-            int period = job.getInt("repeatsecs", 0);
-            if (period <= 0) {
-                return rerun("no repeat interval for schedule-based validity");
-            }
-            ttl = ttl == -1 ? period : Math.min(ttl, period);
+        boolean schedule = "schedule".equalsIgnoreCase(basis);
+        if (schedule && timer == null) {
+            return rerun("no pipeline timer for schedule-based validity");
         }
         Instant deadline;
         try {
             deadline = parent.containsKey("resultvaliduntil")
                     ? Instant.parse(parent.getString("resultvaliduntil")) : null;
             if (ttl > 0) {
-                Instant ageLimit = Instant.parse(parent.getString("ts", "")).plusSeconds(ttl);
-                if (deadline == null || ageLimit.isBefore(deadline)) {
-                    deadline = ageLimit;
+                deadline = earlier(deadline, Instant.parse(parent.getString("ts", "")).plusSeconds(ttl));
+            }
+            if (schedule) {
+                ZonedDateTime next = timer.next(Instant.parse(parent.getString("ts", "")).atZone(ZoneId.systemDefault()));
+                if (next == null) {
+                    return rerun("the pipeline timer does not fire again");
                 }
+                deadline = earlier(deadline, next.toInstant());
             }
         } catch (DateTimeParseException ex) {
             return rerun("invalid result timestamp");
@@ -117,6 +120,10 @@ public final class ResultReusePolicy {
         info.add("id", parent.get("datajob_id")).add("params", params).add("result", result);
         return new Decision(Verdict.REUSE, "stored result is valid", deadline,
                 UUID.fromString(parent.getString("runid")), info.build());
+    }
+
+    private static Instant earlier(Instant deadline, Instant limit) {
+        return deadline == null || limit.isBefore(deadline) ? limit : deadline;
     }
 
     static Decision rerun(String reason) {

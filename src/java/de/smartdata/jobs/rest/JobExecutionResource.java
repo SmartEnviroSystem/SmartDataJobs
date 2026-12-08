@@ -140,13 +140,15 @@ public class JobExecutionResource {
     @Path("/startAll")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startAll",
-            description = "Starts all defined jobs.")
+            description = "Creates the missing pipelines and schedules the timers of all pipelines. "
+                    + "A timer fires by timercron between timerstart and timerstop, or once at timerstart without timercron. "
+                    + "Jobs have no timers; a job runs by hand or as a step of a pipeline.")
     @APIResponse(
             responseCode = "200",
-            description = "Jobs started",
+            description = "Pipeline timers scheduled",
             content = @Content(
                     mediaType = "application/json",
-                    example = "{\"jobs\" : [{\"id\" :  1, \"name\" : \"job1\"}]}"
+                    example = "{\"pipelines\" : [{\"id\" : 1, \"name\" : \"pipeline1\", \"state\" : \"scheduled\", \"nextexecution\" : \"2026-12-08T11:20+01:00\"}]}"
             ))
     @APIResponse(
             responseCode = "500",
@@ -172,8 +174,7 @@ public class JobExecutionResource {
             storage = "public";
         }
         try {
-            JsonArray jobsinfos = jobrunner.startAll(smartdataurl, collection, storage);
-            rob.add("jobs", jobsinfos);
+            rob.add("pipelines", jobrunner.startAll(smartdataurl, collection, storage));
             rob.setStatus(Response.Status.OK);
         } catch (JobRunnerException jrex) {
             rob.addException(jrex);
@@ -186,7 +187,7 @@ public class JobExecutionResource {
     @Path("/start")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "start one job",
-            description = "Starts the job with the given id.")
+            description = "Runs the active job with the given id once now.")
     @APIResponse(
             responseCode = "200",
             description = "Job started",
@@ -710,7 +711,7 @@ public class JobExecutionResource {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startOnce",
             description = "Runs the job with the given id once now, whether it is active or not. "
-            + "A waiting timer keeps its schedule. The job definition stays unchanged.")
+            + "The job definition stays unchanged.")
     @APIResponse(
             responseCode = "200",
             description = "One execution accepted",

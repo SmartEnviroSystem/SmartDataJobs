@@ -47,7 +47,7 @@ final class JobStates {
     void scheduled(RunRecord run, boolean running) {
         String state = running ? "running" : "waiting";
         if (run.getChainid() == null) {
-            // A timer may be waiting while a single execution of the same job runs.
+            // Prefer a running job over a queued run.
             if (running || !standalone.containsKey(run.getJobid())) {
                 standalone.put(run.getJobid(), state);
             }
