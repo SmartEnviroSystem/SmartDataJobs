@@ -15,16 +15,12 @@ import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
-import jakarta.ws.rs.core.SecurityContext;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 @Path("/pipelineMigration")
 @Produces(MediaType.APPLICATION_JSON)
 public class PipelineMigrationResource {
-
-    @Context
-    private SecurityContext security;
 
     @Context
     private ServletContext servlet;
@@ -46,9 +42,6 @@ public class PipelineMigrationResource {
     }
 
     private Response migrate(String target, JsonObject expected) {
-        if (security.getUserPrincipal() == null) {
-            return error(Response.Status.FORBIDDEN, "Für die Migration ist eine SmartUser-Anmeldung erforderlich.");
-        }
         if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
             return error(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
         }
