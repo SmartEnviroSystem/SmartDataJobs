@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -1681,27 +1682,82 @@ public class JobRunner {
         return edge.get("chainid") instanceof JsonNumber id ? id.longValue() : null;
     }
 
-    /** Converts legacy linear chains and returns the jobs scheduled by pipeline timers. */
-    private Set<Long> assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
+    /** Prepares the legacy pipeline schema and converts linear chains without scheduling jobs. */
+    public synchronized JsonObject migrateLegacyPipelines(String smartdataurl, String schemaSql, JsonObject expected)
+            throws SmartDataAccessorException {
+        String storage = "smartmonitoring";
+        String collection = "datajobs";
+        SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         JobTransaction transaction = JobTransaction.begin();
         try {
+            boolean schemaNeeded = acc.prepareLegacyPipelineSchema(schemaSql);
             acc.lockPipelineMigration(storage, collection);
-            Set<Long> timedStarts = migrateLinearPipelines(acc, storage, collection);
-            String error = transaction.end(true);
-            if (error != null) {
-                throw new SmartDataAccessorException(error);
+            LegacyMigration migration = planLegacyPipelines(acc, storage, collection);
+            JsonObject plan = migration.preview(schemaNeeded);
+            if (expected != null && !plan.equals(expected)) {
+                throw new IllegalStateException("Die Daten haben sich geändert. Bitte die Vorschau neu laden.");
             }
-            return timedStarts;
+            if (expected != null) {
+                applyLegacyPipelines(acc, storage, collection, migration);
+            }
+            finishLegacyMigration(transaction, expected != null);
+            return plan;
         } finally {
             transaction.end(false);
         }
     }
 
-    private Set<Long> migrateLinearPipelines(SmartDataAccessor acc, String storage, String collection)
+    /** Converts legacy linear chains and returns the jobs scheduled by pipeline timers. */
+    private Set<Long> assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
+        JobTransaction transaction = JobTransaction.begin();
+        try {
+            acc.lockPipelineMigration(storage, collection);
+            LegacyMigration migration = planLegacyPipelines(acc, storage, collection);
+            for (JsonValue edges : migration.unassigned()) {
+                Logger.log("Could not migrate edges " + edges + ": expected one linear chain with at most one legacy chain ID.");
+            }
+            applyLegacyPipelines(acc, storage, collection, migration);
+            finishLegacyMigration(transaction, true);
+            return migration.timedStarts();
+        } finally {
+            transaction.end(false);
+        }
+    }
+
+    private static void finishLegacyMigration(JobTransaction transaction, boolean commit)
+            throws SmartDataAccessorException {
+        String error = transaction.end(commit);
+        if (error != null) {
+            throw new SmartDataAccessorException(error);
+        }
+    }
+
+    private record LegacyPipeline(JsonObject settings, List<String> edges) {}
+
+    private record LegacyMigration(List<LegacyPipeline> pipelines, Set<Long> timedStarts,
+            JsonArray unassigned, long maxId) {
+
+        JsonObject preview(boolean schemaNeeded) {
+            JsonArrayBuilder rows = Json.createArrayBuilder();
+            for (LegacyPipeline pipeline : pipelines) {
+                JsonObject settings = pipeline.settings();
+                JsonArrayBuilder edges = Json.createArrayBuilder();
+                pipeline.edges().forEach(edges::add);
+                rows.add(Json.createObjectBuilder(settings)
+                        .add("id", settings.get("id").toString())
+                        .add("startjob_id", settings.get("startjob_id").toString())
+                        .add("edges", edges));
+            }
+            return Json.createObjectBuilder().add("schemaNeeded", schemaNeeded)
+                    .add("pipelines", rows).add("unassigned", unassigned).build();
+        }
+    }
+
+    private LegacyMigration planLegacyPipelines(SmartDataAccessor acc, String storage, String collection)
             throws SmartDataAccessorException {
         String edgeTable = collection + "_edges";
         String pipelineTable = collection + "_pipelines";
-        List<JsonObject> edges = acc.fetchData(storage, edgeTable, null, null, null, null, null, null, null,
+        List<JsonObject> edges = acc.fetchData(storage, edgeTable, null, null, null, null, null, "id,ASC", null,
                 Json.createObjectBuilder()).getValuesAs(JsonObject.class);
         Set<Long> pipelineIds = new HashSet<>();
         Set<Long> timedStarts = new HashSet<>();
@@ -1737,14 +1793,16 @@ public class JobRunner {
             legacyEdges.add(edge);
         }
 
-        Map<Long, List<JsonObject>> chains = new HashMap<>();
+        Map<Long, List<JsonObject>> chains = new LinkedHashMap<>();
         for (JsonObject edge : legacyEdges) {
             long pre = edge.getJsonNumber("pre_job_id").longValue();
             chains.computeIfAbsent(find(parent, pre), key -> new ArrayList<>()).add(edge);
         }
 
-        boolean migrated = false;
+        List<LegacyPipeline> planned = new ArrayList<>();
+        JsonArrayBuilder unassigned = Json.createArrayBuilder();
         for (List<JsonObject> chain : chains.values()) {
+            List<String> edgeIds = chain.stream().map(edge -> edge.get("id").toString()).toList();
             Set<Long> predecessors = new HashSet<>();
             Set<Long> successors = new HashSet<>();
             Set<Long> legacyIds = new HashSet<>();
@@ -1761,8 +1819,9 @@ public class JobRunner {
             starts.removeAll(successors);
             if (predecessors.size() != chain.size() || successors.size() != chain.size()
                     || starts.size() != 1 || legacyIds.size() > 1 || !followsWholeChain(chain, starts.iterator().next())) {
-                Logger.log("Could not migrate edges " + chain.stream().map(edge -> edge.get("id").toString()).toList()
-                        + ": expected one linear chain with at most one legacy chain ID.");
+                JsonArrayBuilder blocked = Json.createArrayBuilder();
+                edgeIds.forEach(blocked::add);
+                unassigned.add(blocked);
                 continue;
             }
 
@@ -1787,21 +1846,28 @@ public class JobRunner {
             copyPipelineField(job, "stop", pipeline, "timerstop");
             copyPipelineField(job, "repeatsecs", pipeline, "timerrepeatsecs");
 
-            acc.saveData(storage, pipelineTable, pipeline.build(), Json.createObjectBuilder());
-            for (JsonObject edge : chain) {
-                acc.updateData(edgeTable, storage, Json.createObjectBuilder()
-                        .add("id", edge.get("id")).add("chainid", id).build());
-            }
+            planned.add(new LegacyPipeline(pipeline.build(), edgeIds));
             if (timerEnabled) {
                 timedStarts.add(startJobId);
             }
-            migrated = true;
         }
+        return new LegacyMigration(planned, timedStarts, unassigned.build(), maxId);
+    }
 
-        if (migrated) {
-            acc.advancePipelineSequence(storage, pipelineTable, maxId);
+    private void applyLegacyPipelines(SmartDataAccessor acc, String storage, String collection,
+            LegacyMigration migration) throws SmartDataAccessorException {
+        String pipelineTable = collection + "_pipelines";
+        String edgeTable = collection + "_edges";
+        for (LegacyPipeline pipeline : migration.pipelines()) {
+            acc.saveData(storage, pipelineTable, pipeline.settings(), Json.createObjectBuilder());
+            for (String id : pipeline.edges()) {
+                acc.updateData(edgeTable, storage, Json.createObjectBuilder()
+                        .add("id", Long.parseLong(id)).add("chainid", pipeline.settings().get("id")).build());
+            }
         }
-        return timedStarts;
+        if (!migration.pipelines().isEmpty()) {
+            acc.advancePipelineSequence(storage, pipelineTable, migration.maxId());
+        }
     }
 
     private static boolean followsWholeChain(List<JsonObject> chain, long start) {

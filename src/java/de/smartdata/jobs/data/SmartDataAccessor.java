@@ -569,6 +569,52 @@ public class SmartDataAccessor {
         return "\"" + storage.replace("\"", "\"\"") + "\".\"" + collection.replace("\"", "\"\"") + "\"";
     }
 
+    /** Sets up the tables of an old installation in the caller's migration transaction. */
+    public boolean prepareLegacyPipelineSchema(String ddl) throws SmartDataAccessorException {
+        String sql = """
+                SELECT to_regclass('smartmonitoring.datajobs') IS NOT NULL AS jobs,
+                       to_regclass('smartmonitoring.datajobs_log') IS NOT NULL AS log,
+                       to_regclass('smartmonitoring.datajobs_chain') IS NOT NULL AS legacy_edges,
+                       to_regclass('smartmonitoring.datajobs_edges') IS NOT NULL AS edges,
+                       to_regclass('smartmonitoring.datajobs_pipelines') IS NOT NULL AS pipelines,
+                       (SELECT count(*) = 2 FROM information_schema.columns
+                        WHERE table_schema = 'smartmonitoring' AND table_name IN ('datajobs_edges', 'datajobs_log')
+                          AND column_name = 'chainid' AND data_type = 'bigint') AS chain_ids,
+                       EXISTS (SELECT 1 FROM pg_constraint fk JOIN pg_attribute col
+                               ON col.attrelid = fk.conrelid AND fk.conkey = ARRAY[col.attnum]
+                               WHERE fk.contype = 'f' AND col.attname = 'chainid'
+                                 AND fk.conrelid = to_regclass('smartmonitoring.datajobs_edges')
+                                 AND fk.confrelid = to_regclass('smartmonitoring.datajobs_pipelines')) AS foreign_key
+                """;
+        try (Connection con = getConnection()) {
+            if (con == null || con.getAutoCommit()) {
+                throw new SmartDataAccessorException("Keine Verbindung für die Pipeline-Migration.");
+            }
+            boolean needed;
+            try (var statement = con.createStatement(); var rows = statement.executeQuery(sql)) {
+                rows.next();
+                if (!rows.getBoolean("jobs") || !rows.getBoolean("log")
+                        || (!rows.getBoolean("edges") && !rows.getBoolean("legacy_edges"))) {
+                    throw new IllegalStateException("Die Jobtabellen fehlen. Installiere zuerst das Basis-Preset.");
+                }
+                if (rows.getBoolean("edges") && rows.getBoolean("legacy_edges")) {
+                    throw new IllegalStateException("datajobs_chain und datajobs_edges existieren beide. "
+                            + "Kläre zuerst, welche Verbindungen übernommen werden sollen.");
+                }
+                needed = !rows.getBoolean("edges") || !rows.getBoolean("pipelines")
+                        || !rows.getBoolean("chain_ids") || !rows.getBoolean("foreign_key");
+            }
+            if (needed) {
+                try (var statement = con.createStatement()) {
+                    statement.execute(ddl);
+                }
+            }
+            return needed;
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Pipeline-Schema konnte nicht vorbereitet werden: " + ex.getMessage());
+        }
+    }
+
     /** Serializes legacy conversion with other conversions and writes to the source tables. */
     public void lockPipelineMigration(String storage, String collection) throws SmartDataAccessorException {
         String tables = qualifiedTable(storage, collection + "_pipelines") + ", "
