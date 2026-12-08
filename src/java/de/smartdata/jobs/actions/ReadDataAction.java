@@ -170,7 +170,7 @@ public class ReadDataAction extends AbstractNetworkAction {
                 result.add("state", "finished");
             } catch (SmartDataAccessorException ex) {
                 result.add("state", "failed");
-                result.add("stateMsg", ex.getClass().getSimpleName() + "Exception occured:" + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
+                result.add("statemsg", ex.getClass().getSimpleName() + "Exception occured:" + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
             }
         } else {
             result.add("fetchMethod", "ReadDataAction/HTTP URL connection");

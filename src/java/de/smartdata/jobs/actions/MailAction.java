@@ -246,12 +246,12 @@ public class MailAction extends Action {
             if (this.smtp_username == null || this.smtp_password == null) {
                 Logger.log("Send message >"+subject+"< without auth");
                 Transport.send(message);
-                result.add("stateMsg","Send mail without auth");
+                result.add("statemsg","Send mail without auth");
                 result.add("state", "finished");
             } else {
                 Logger.log("Send message >"+subject+"< with auth");
                 Transport.send(message, this.smtp_username, this.smtp_password);
-                result.add("stateMsg","Send mail with auth");
+                result.add("statemsg","Send mail with auth");
                 result.add("state", "finished");
             }
         } catch (MessagingException ex) {
