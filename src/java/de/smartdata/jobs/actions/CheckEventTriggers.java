@@ -96,7 +96,7 @@ public class CheckEventTriggers extends Action {
             }
         }
 
-        return Json.createObjectBuilder().add("group_id", this.groupId)
+        return Json.createObjectBuilder().add("state", "finished").add("group_id", this.groupId)
                 .add("sensor_table", this.sensorTable).build();
     }
 

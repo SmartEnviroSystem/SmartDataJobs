@@ -20,6 +20,8 @@ import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
+import java.util.NoSuchElementException;
+import java.util.UUID;
 
 @Path("/jobexecution")
 public class JobExecutionResource {
@@ -52,6 +54,85 @@ public class JobExecutionResource {
         ActionDocumentation ad = new ActionDocumentation();
         rob.add(ad.getDocumentation());
         rob.setStatus(Response.Status.OK);
+        return rob.toResponse();
+    }
+
+    @GET
+    @Path("/replay")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "replay (dry run)",
+            description = "Returns a read-only replay plan. Each successor reports whether it can use a saved "
+            + "predecessor result, including its source run and payload. Expired results move the effective "
+            + "start back to the earliest required predecessor.")
+    @APIResponse(
+            responseCode = "200",
+            description = "Replay plan for the chain run",
+            content = @Content(
+                    mediaType = "application/json",
+                    example = "{\"plan\": {\"chainrunid\": \"…\", \"resumePointRunId\": \"…\", \"plan\": [{\"runid\": \"…\", \"step\": 1, \"action\": \"re-execute\"}]}"
+            ))
+    @APIResponse(
+            responseCode = "400",
+            description = "Invalid uuid or missing parameter",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"errors\": [\"Parameter chainrunid is missing.\"]}"))
+    @APIResponse(
+            responseCode = "500",
+            description = "Error message",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"errors\": [\"Could not build replay plan: Because of …\"]}"))
+    public Response replay(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Chain run to build the replay plan for (uuid)", required = true) @QueryParam("chainrunid") String chainrunid,
+            @Parameter(description = "Optional run id (uuid) to resume from; default: first run not finished/replayed") @QueryParam("fromrunid") String fromrunid,
+            @Parameter(description = "Currently only dry run (true) is supported; the parameter exists so the API shape matches the planned execute mode", example = "true") @QueryParam("dryrun") String dryrun) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (dryrun != null && !"true".equalsIgnoreCase(dryrun)) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Only dryrun=true is supported.");
+            return rob.toResponse();
+        }
+        if (chainrunid == null || chainrunid.isBlank()) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter chainrunid is missing.");
+            return rob.toResponse();
+        }
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        java.util.UUID chainrunUuid;
+        java.util.UUID fromrunUuid = null;
+        try {
+            chainrunUuid = java.util.UUID.fromString(chainrunid.trim());
+            if (fromrunid != null && !fromrunid.isBlank()) {
+                fromrunUuid = java.util.UUID.fromString(fromrunid.trim());
+            }
+        } catch (IllegalArgumentException iex) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter is not a valid uuid: " + iex.getMessage());
+            return rob.toResponse();
+        }
+        try {
+            rob.add("plan", jobrunner.replayPlan(smartdataurl, collection, storage, chainrunUuid, fromrunUuid));
+            rob.setStatus(Response.Status.OK);
+        } catch (IllegalArgumentException ex) {
+            rob.addErrorMessage(ex.getMessage());
+            rob.setStatus(Response.Status.BAD_REQUEST);
+        } catch (JobRunnerException jrex) {
+            rob.addException(jrex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
         return rob.toResponse();
     }
 
@@ -171,11 +252,121 @@ public class JobExecutionResource {
     }
 
     @GET
+    @Path("/startPipeline")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "start one pipeline",
+            description = "Starts the start job of the pipeline, its successors follow the pipeline's edges. "
+                    + "Manual starts always run; timerenabled only switches the pipeline's timer. "
+                    + "The returned chainrunid identifies the run in the log and for /replay. "
+                    + "While an earlier run belongs to the same pipeline or shares a job, the run gets state waiting "
+                    + "and starts once those runs (waitingfor) are done.")
+    @APIResponse(responseCode = "200", description = "Pipeline started or waiting",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"pipeline\": 1, \"chainrunid\": \"0b9c...\", \"state\": \"started\", \"jobs\": [{\"id\": 6, \"executionmode\": \"once\"}]}"))
+    @APIResponse(responseCode = "400", description = "id missing")
+    @APIResponse(responseCode = "404", description = "No pipeline with this id")
+    @APIResponse(responseCode = "409", description = "The start job is inactive, nothing was started")
+    @APIResponse(responseCode = "500", description = "Error message")
+    public Response startPipeline(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Pipeline id (datajobs_pipelines.id)", required = true) @QueryParam("id") Long id) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (id == null) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter id is required.");
+            return rob.toResponseStream();
+        }
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        try {
+            JsonObject run = jobrunner.startPipeline(smartdataurl, collection, storage, id);
+            run.forEach(rob::add);
+            rob.setStatus(Response.Status.OK);
+        } catch (NoSuchElementException ex) {
+            rob.setStatus(Response.Status.NOT_FOUND);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (IllegalStateException ex) {
+            rob.setStatus(Response.Status.CONFLICT);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (JobRunnerException jrex) {
+            rob.addException(jrex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponseStream();
+    }
+
+    // A pipeline is stoppable when all of its jobs are stoppable (datajobs.stoppable).
+    @GET
+    @Path("/stopPipeline")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "stop one pipeline",
+            description = "Stops the pipeline's timer and its jobs that are executing; their successors are not started. "
+                    + "Waiting runs of the pipeline are cancelled (cancelledruns).")
+    @APIResponse(responseCode = "200", description = "Pipeline stopped",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"pipeline\": 1, \"timer\": \"stopped\", \"cancelledruns\": [], \"stoppedjobs\": [7], \"state\": \"stopped\"}"))
+    @APIResponse(responseCode = "400", description = "id missing")
+    @APIResponse(responseCode = "404", description = "No pipeline with this id")
+    @APIResponse(responseCode = "409", description = "A job of the pipeline is not stoppable, nothing was stopped")
+    @APIResponse(responseCode = "500", description = "Error message")
+    public Response stopPipeline(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Pipeline id (datajobs_pipelines.id)", required = true) @QueryParam("id") Long id) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (id == null) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter id is required.");
+            return rob.toResponseStream();
+        }
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        try {
+            jobrunner.stopPipeline(smartdataurl, collection, storage, id).forEach(rob::add);
+            rob.setStatus(Response.Status.OK);
+        } catch (NoSuchElementException ex) {
+            rob.setStatus(Response.Status.NOT_FOUND);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (IllegalStateException ex) {
+            rob.setStatus(Response.Status.CONFLICT);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (JobRunnerException jrex) {
+            rob.addException(jrex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponseStream();
+    }
+
+    @GET
     @Path("/stop")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "stop one job",
             description = "Stops one running job.")
     @APIResponse(responseCode = "200", description = "Job stopped")
+    @APIResponse(responseCode = "409", description = "The job is not stoppable")
     @APIResponse(
             responseCode = "400",
             description = "Job is not running",
@@ -226,6 +417,11 @@ public class JobExecutionResource {
             rob.addErrorMessage("Can't stop job >" + id + "< because job is not running.");
             return rob.toResponse();
         }
+        if (!jobrunner.isStoppable(smartdataurl, collection, storage, id)) {
+            rob.setStatus(Response.Status.CONFLICT);
+            rob.addErrorMessage("Can't stop job >" + id + "< because it is not stoppable.");
+            return rob.toResponse();
+        }
         rob.add("result", jobrunner.stopJob(smartdataurl, collection, storage, id));
         rob.setStatus(Response.Status.OK);
         return rob.toResponse();
@@ -234,15 +430,17 @@ public class JobExecutionResource {
     @GET
     @Path("/states")
     @Produces(MediaType.APPLICATION_JSON)
-    @Operation(summary = "states",
-            description = "Lists the state and last log of all jobs.")
-    @APIResponse(
-            responseCode = "200",
-            description = "Job states",
-            content = @Content(
-                    mediaType = "application/json",
-                    example = "{\"jobs\" : [{\"id\" :  1, \"state\" : \"waiting\", \"lastlog\" : []}]}"
-            ))
+    @Operation(summary = "Job and pipeline runtime states",
+            description = "jobs lists independent job states with their latest standalone log. pipelines lists "
+                    + "every pipeline ID with state idle, waiting or running. currentRun is null or contains "
+                    + "the chainrunid and steps (id, runid, step, state, lastlog). A step's lastlog is empty "
+                    + "until that execution is logged. waitingRuns lists queued chainrunids in start order. "
+                    + "Completed pipeline runs can be read from the log collection.")
+    @APIResponse(responseCode = "200", description = "Runtime snapshot",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"jobs\":[{\"id\":8,\"state\":\"never_started\",\"lastlog\":[]}],"
+                            + "\"pipelines\":[{\"chainid\":5,\"state\":\"idle\",\"currentRun\":null,\"waitingRuns\":[]}]}"))
+    @APIResponse(responseCode = "500", description = "Could not read state data")
     public Response states(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
             @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
@@ -260,8 +458,13 @@ public class JobExecutionResource {
         if (storage == null) {
             storage = "public";
         }
-        rob.add("jobs", jobrunner.getJobStates(smartdataurl, collection, storage));
-        rob.setStatus(Response.Status.OK);
+        try {
+            jobrunner.getStates(smartdataurl, collection, storage).forEach(rob::add);
+            rob.setStatus(Response.Status.OK);
+        } catch (SmartDataAccessorException ex) {
+            rob.addException(ex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
         return rob.toResponse();
     }
 
@@ -506,20 +709,21 @@ public class JobExecutionResource {
     @Path("/startOnce")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startOnce",
-            description = "Activates and starts the job with the given id, "
-            + "then stops and deactivates it. Combines /activateAndStart and /deactivateAndStop in a single call.")
+            description = "Runs the job with the given id once now, whether it is active or not. "
+            + "A waiting timer keeps its schedule. The job definition stays unchanged.")
     @APIResponse(
             responseCode = "200",
-            description = "Job executed once and deactivated",
+            description = "One execution accepted",
             content = @Content(
                     mediaType = "application/json",
-                    example = "{\"result\": \"Job >1< executed once and deactivated.\"}"
+                    example = "{\"job\": {\"id\": 1, \"runid\": \"b902579b-dcbd-4233-9695-57b86c2e0487\", \"executionmode\": \"once\"}}"
             ))
     @APIResponse(
             responseCode = "400",
-            description = "Job is already running",
+            description = "Missing job identifier, invalid job configuration or job already running",
             content = @Content(mediaType = "application/json",
                     example = "{\"errors\": [\"Can't start job >1< because job is already running.\"]}"))
+    @APIResponse(responseCode = "404", description = "No such job")
     @APIResponse(
             responseCode = "500",
             description = "Error message",
@@ -531,10 +735,19 @@ public class JobExecutionResource {
             @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
             @Parameter(description = "Jobs id") @QueryParam("id") Long id,
             @Parameter(description = "Jobs name") @QueryParam("name") String name) {
-
         ResponseObjectBuilder rob = new ResponseObjectBuilder();
-
-        // Resolve name -> id once so both subsequent calls use the numeric id
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
         if (name != null) {
             try {
                 Long foundId = getIdByName(smartdataurl, storage, collection, name);
@@ -551,21 +764,24 @@ public class JobExecutionResource {
                 return rob.toResponse();
             }
         }
-
-        // Step 1: activate and start the job (synchronous - returns after job has finished)
-        Response startResponse = activateAndStart(smartdataurl, collection, storage, id, null);
-        if (startResponse.getStatus() >= 400) {
-            return startResponse;
+        if (id == null) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("Parameter id or name is required.");
+            return rob.toResponse();
         }
-
-        // Step 2: stop and deactivate the job
-        Response stopResponse = deactivateAndStop(smartdataurl, collection, storage, id, null);
-        if (stopResponse.getStatus() >= 500) {
-            return stopResponse;
+        try {
+            rob.add("job", jobrunner.startOnce(smartdataurl, collection, storage, id));
+            rob.setStatus(Response.Status.OK);
+        } catch (NoSuchElementException ex) {
+            rob.setStatus(Response.Status.NOT_FOUND);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (IllegalArgumentException | IllegalStateException ex) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage(ex.getMessage());
+        } catch (JobRunnerException jrex) {
+            rob.addException(jrex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
         }
-
-        rob.add("result", "Job >" + id + "< executed once and deactivated.");
-        rob.setStatus(Response.Status.OK);
         return rob.toResponse();
     }
 

@@ -181,7 +181,7 @@ public class WriteDataAction extends AbstractNetworkAction {
                 result.add("state", "finished");
             } catch (SmartDataAccessorException ex) {
                 result.add("state", "failed");
-                result.add("stateMsg", ex.getClass().getSimpleName() + "Exception occured:" + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
+                result.add("statemsg", ex.getClass().getSimpleName() + "Exception occured:" + JSONFormatter.escapeForJson(ex.getLocalizedMessage()));
             }
         } else {
             result.add("saveMethod", "WriteDataAction/HTTP URL connection");

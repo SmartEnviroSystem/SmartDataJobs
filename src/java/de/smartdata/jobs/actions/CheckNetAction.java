@@ -240,7 +240,8 @@ public class CheckNetAction extends AbstractNetworkAction {
 
                     // Set start working directory
                     if (!ftpClient.changeWorkingDirectory(directoryPath)) {
-                        result.add("state", "directory >" + ftpClient.printWorkingDirectory() + directoryPath + "< not found");
+                        result.add("state", "failed");
+                        result.add("statemsg", "FTP directory >" + directoryPath + "< not found");
                         return result.build();
                     }
                     // Check files in this directory
