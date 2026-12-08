@@ -13,6 +13,7 @@
         <script src="/SWAC/swac/swac.js" type="module"></script>
 
         <script src="../../js/admin/setup.js"></script>
+        <script src="../../js/admin/pipeline-migration.js"></script>
     </head>
 
     <body>
@@ -29,6 +30,11 @@
                 <div id="select_target" swa="Select FROM ../../{{api_name_lc}}/system/apps WHERE filter=type,eq,SmartData"></div>
                 <div id="adm_schema_updates" aria-live="polite"></div>
                 <div id="adm_presets" hidden data-swa="PresetManager FROM ../../data/admin/presets/base.json"></div>
+                <section id="adm_pipeline_migration" class="uk-margin" hidden>
+                    <h2 class="uk-h4">Alte Jobketten zu Pipelines migrieren</h2>
+                    <button type="button" class="uk-button uk-button-default uk-button-small" data-preview>Vorschau laden</button>
+                    <div class="uk-margin-small-top" data-result aria-live="polite"></div>
+                </section>
             </li>
         </ul>
     </body>
