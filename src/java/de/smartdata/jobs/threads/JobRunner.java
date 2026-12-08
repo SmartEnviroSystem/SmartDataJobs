@@ -1690,10 +1690,13 @@ public class JobRunner {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         JobTransaction transaction = JobTransaction.begin();
         try {
-            boolean schemaNeeded = acc.prepareLegacyPipelineSchema(schemaSql);
+            JsonObject schema = acc.prepareLegacyPipelineSchema(schemaSql);
             acc.lockPipelineMigration(storage, collection);
             LegacyMigration migration = planLegacyPipelines(acc, storage, collection);
-            JsonObject plan = migration.preview(schemaNeeded);
+            JsonObject plan = migration.preview(schema.getBoolean("needed"));
+            if (schema.containsKey("edgeRecovery")) {
+                plan = Json.createObjectBuilder(plan).add("edgeRecovery", schema.get("edgeRecovery")).build();
+            }
             if (expected != null && !plan.equals(expected)) {
                 throw new IllegalStateException("Die Daten haben sich geändert. Bitte die Vorschau neu laden.");
             }

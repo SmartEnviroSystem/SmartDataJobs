@@ -570,7 +570,7 @@ public class SmartDataAccessor {
     }
 
     /** Sets up the tables of an old installation in the caller's migration transaction. */
-    public boolean prepareLegacyPipelineSchema(String ddl) throws SmartDataAccessorException {
+    public JsonObject prepareLegacyPipelineSchema(String ddl) throws SmartDataAccessorException {
         String sql = """
                 SELECT to_regclass('smartmonitoring.datajobs') IS NOT NULL AS jobs,
                        to_regclass('smartmonitoring.datajobs_log') IS NOT NULL AS log,
@@ -591,27 +591,72 @@ public class SmartDataAccessor {
                 throw new SmartDataAccessorException("Keine Verbindung für die Pipeline-Migration.");
             }
             boolean needed;
+            boolean bothEdgeTables;
             try (var statement = con.createStatement(); var rows = statement.executeQuery(sql)) {
                 rows.next();
                 if (!rows.getBoolean("jobs") || !rows.getBoolean("log")
                         || (!rows.getBoolean("edges") && !rows.getBoolean("legacy_edges"))) {
                     throw new IllegalStateException("Die Jobtabellen fehlen. Installiere zuerst das Basis-Preset.");
                 }
-                if (rows.getBoolean("edges") && rows.getBoolean("legacy_edges")) {
-                    throw new IllegalStateException("datajobs_chain und datajobs_edges existieren beide. "
-                            + "Kläre zuerst, welche Verbindungen übernommen werden sollen.");
-                }
+                bothEdgeTables = rows.getBoolean("edges") && rows.getBoolean("legacy_edges");
                 needed = !rows.getBoolean("edges") || !rows.getBoolean("pipelines")
                         || !rows.getBoolean("chain_ids") || !rows.getBoolean("foreign_key");
             }
-            if (needed) {
+            JsonObjectBuilder schema = Json.createObjectBuilder().add("needed", needed || bothEdgeTables);
+            if (bothEdgeTables) {
+                schema.add("edgeRecovery", recoverEdgeTables(con));
+            }
+            if (needed || bothEdgeTables) {
                 try (var statement = con.createStatement()) {
                     statement.execute(ddl);
                 }
             }
-            return needed;
+            return schema.build();
         } catch (SQLException ex) {
             throw new SmartDataAccessorException("Pipeline-Schema konnte nicht vorbereitet werden: " + ex.getMessage());
+        }
+    }
+
+    private static JsonObject recoverEdgeTables(Connection con) throws SQLException {
+        String legacy = "smartmonitoring.datajobs_chain";
+        String current = "smartmonitoring.datajobs_edges";
+        try (var statement = con.createStatement()) {
+            statement.execute("LOCK TABLE " + current + ", " + legacy + " IN SHARE ROW EXCLUSIVE MODE");
+            try (var rows = statement.executeQuery("""
+                    SELECT (SELECT count(*) FROM smartmonitoring.datajobs_chain) AS legacy_count,
+                           (SELECT count(*) FROM smartmonitoring.datajobs_edges) AS current_count,
+                           NOT EXISTS (
+                               SELECT 1 FROM smartmonitoring.datajobs_chain old
+                               LEFT JOIN smartmonitoring.datajobs_edges edge USING (id)
+                               WHERE edge.id IS NULL OR NOT (to_jsonb(edge) @> (to_jsonb(old) - 'chainid'))
+                                  OR (to_jsonb(old)->>'chainid' IS NOT NULL
+                                      AND (to_jsonb(old)->>'chainid') IS DISTINCT FROM (to_jsonb(edge)->>'chainid'))
+                           ) AS current_covers_legacy
+                    """)) {
+                rows.next();
+                long legacyCount = rows.getLong("legacy_count");
+                long currentCount = rows.getLong("current_count");
+                // Keep a complete copy. Otherwise resume from the original legacy edges.
+                String archiveTable = rows.getBoolean("current_covers_legacy") ? "datajobs_chain" : "datajobs_edges";
+                String archiveBase = archiveTable + "_before_pipeline_migration";
+                String archiveName = archiveBase;
+                try (var check = con.prepareStatement("SELECT to_regclass(?) IS NULL")) {
+                    for (int suffix = 2; ; suffix++) {
+                        check.setString(1, qualifiedTable("smartmonitoring", archiveName));
+                        try (var archive = check.executeQuery()) {
+                            archive.next();
+                            if (archive.getBoolean(1)) {
+                                break;
+                            }
+                        }
+                        archiveName = archiveBase + "_" + suffix;
+                    }
+                }
+                statement.execute("ALTER TABLE " + qualifiedTable("smartmonitoring", archiveTable)
+                        + " RENAME TO " + archiveName);
+                return Json.createObjectBuilder().add("archivedTable", archiveTable).add("archiveName", archiveName)
+                        .add("legacyCount", legacyCount).add("currentCount", currentCount).build();
+            }
         }
     }
 
