@@ -197,16 +197,15 @@ public class JobRunner {
     public synchronized JsonArray startAll(String smartdataurl, String collection, String storage) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
-            this.assignChainIds(acc, storage, collection);
+            Set<Long> pipelineStarts = this.assignChainIds(acc, storage, collection);
             // Jobs array from database
             JsonObjectBuilder result = Json.createObjectBuilder();
             JsonArray jobs = acc.fetchData(storage, collection, null, null, null, null, null, null, null, result);
             // Jobs array for output (because fetched one is not modifyable)
             JsonArrayBuilder jobinfos = Json.createArrayBuilder();
             for (JsonObject job : jobs.getValuesAs(JsonObject.class)) {
-                // Do not start jobs without start time
-                Boolean active = job.getBoolean("active", false);
-                if (active == false) {
+                // A pipeline timer owns execution of its start job.
+                if (!job.getBoolean("active", false) || pipelineStarts.contains(job.getJsonNumber("id").longValue())) {
                     continue;
                 }
 
@@ -1682,72 +1681,157 @@ public class JobRunner {
         return edge.get("chainid") instanceof JsonNumber id ? id.longValue() : null;
     }
 
-    /** Creates a pipeline for each linear group of edges without one; branched or shared edges need one by hand. */
-    private void assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
-        JsonArray edges = acc.fetchData(storage, collection + "_edges", null, null, null, null, null, null, null, Json.createObjectBuilder());
-        // Ids are set here: preset pipelines are inserted with fixed ids and do not advance the sequence.
-        long next = 1;
-        for (JsonObject pipeline : acc.fetchData(storage, collection + "_pipelines", null, null, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
-            next = Math.max(next, pipeline.getJsonNumber("id").longValue() + 1);
+    /** Converts legacy linear chains and returns the jobs scheduled by pipeline timers. */
+    private Set<Long> assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
+        JobTransaction transaction = JobTransaction.begin();
+        try {
+            acc.lockPipelineMigration(storage, collection);
+            Set<Long> timedStarts = migrateLinearPipelines(acc, storage, collection);
+            String error = transaction.end(true);
+            if (error != null) {
+                throw new SmartDataAccessorException(error);
+            }
+            return timedStarts;
+        } finally {
+            transaction.end(false);
         }
-        Map<Long, Integer> outgoing = new HashMap<>();
-        Map<Long, Integer> incoming = new HashMap<>();
-        Map<Long, Long> parent = new HashMap<>();
-        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
-            long pre = edge.getJsonNumber("pre_job_id").longValue();
-            long post = edge.getJsonNumber("post_job_id").longValue();
-            outgoing.merge(pre, 1, Integer::sum);
-            incoming.merge(post, 1, Integer::sum);
-            if (chainidOf(edge) == null && find(parent, pre) != find(parent, post)) {
-                parent.put(find(parent, pre), find(parent, post));
+    }
+
+    private Set<Long> migrateLinearPipelines(SmartDataAccessor acc, String storage, String collection)
+            throws SmartDataAccessorException {
+        String edgeTable = collection + "_edges";
+        String pipelineTable = collection + "_pipelines";
+        List<JsonObject> edges = acc.fetchData(storage, edgeTable, null, null, null, null, null, null, null,
+                Json.createObjectBuilder()).getValuesAs(JsonObject.class);
+        Set<Long> pipelineIds = new HashSet<>();
+        Set<Long> timedStarts = new HashSet<>();
+        long maxId = 0;
+        for (JsonObject pipeline : acc.fetchData(storage, pipelineTable, null, null, null, null, null, null, null,
+                Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
+            long id = pipeline.getJsonNumber("id").longValue();
+            pipelineIds.add(id);
+            maxId = Math.max(maxId, id);
+            if (pipeline.getBoolean("timerenabled", false)) {
+                timedStarts.add(pipeline.getJsonNumber("startjob_id").longValue());
             }
         }
 
-        Map<Long, List<JsonObject>> unassigned = new HashMap<>();
-        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
-            if (chainidOf(edge) == null) {
-                unassigned.computeIfAbsent(find(parent, edge.getJsonNumber("pre_job_id").longValue()), k -> new ArrayList<>()).add(edge);
-            }
-        }
-        for (List<JsonObject> chain : unassigned.values()) {
-            Set<Long> first = new HashSet<>();
-            Set<Long> jobs = new HashSet<>();
-            chain.forEach(edge -> first.add(edge.getJsonNumber("pre_job_id").longValue()));
-            chain.forEach(edge -> jobs.add(edge.getJsonNumber("post_job_id").longValue()));
-            first.removeAll(jobs);
-            jobs.addAll(first);
-            boolean linear = first.size() == 1 && chain.size() == jobs.size() - 1
-                    && jobs.stream().allMatch(job -> outgoing.getOrDefault(job, 0) <= 1 && incoming.getOrDefault(job, 0) <= 1);
-            if (!linear) {
-                Logger.log("Chain edges " + chain.stream().map(edge -> edge.get("id").toString()).toList()
-                        + " need a pipeline: they branch, loop or share a job with another pipeline.");
+        Map<Long, Long> parent = new HashMap<>();
+        Map<Long, Long> legacyMembers = new HashMap<>();
+        List<JsonObject> legacyEdges = new ArrayList<>();
+        for (JsonObject edge : edges) {
+            Long id = chainidOf(edge);
+            if (id != null && pipelineIds.contains(id)) {
                 continue;
             }
-            long startjob = first.iterator().next();
-            // The pipeline takes over the timer of its start job.
-            JsonObject job = acc.fetchData(storage, collection, null, "id,eq," + startjob, null, null, null, null, null, Json.createObjectBuilder()).getJsonObject(0);
-            JsonObjectBuilder pipeline = Json.createObjectBuilder().add("id", next)
-                    .add("name", job.getString("name", "Pipeline from job " + startjob)).add("startjob_id", startjob);
-            pipeline.add("timerenabled", job.getBoolean("active", false));
-            if (job.containsKey("repeatsecs") && !job.isNull("repeatsecs")) {
-                pipeline.add("timerrepeatsecs", job.get("repeatsecs"));
+            long pre = edge.getJsonNumber("pre_job_id").longValue();
+            long post = edge.getJsonNumber("post_job_id").longValue();
+            parent.put(find(parent, pre), find(parent, post));
+            if (id != null) {
+                maxId = Math.max(maxId, id);
+                Long previous = legacyMembers.putIfAbsent(id, pre);
+                if (previous != null) {
+                    parent.put(find(parent, previous), find(parent, pre));
+                }
             }
-            if (job.containsKey("priority") && !job.isNull("priority")) {
-                pipeline.add("priority", job.get("priority"));
-            }
-            acc.saveData(storage, collection + "_pipelines", pipeline.build(), Json.createObjectBuilder());
-            acc.updateData(collection, storage, Json.createObjectBuilder().add("id", startjob).add("repeatsecs", 0).build());
+            legacyEdges.add(edge);
+        }
+
+        Map<Long, List<JsonObject>> chains = new HashMap<>();
+        for (JsonObject edge : legacyEdges) {
+            long pre = edge.getJsonNumber("pre_job_id").longValue();
+            chains.computeIfAbsent(find(parent, pre), key -> new ArrayList<>()).add(edge);
+        }
+
+        boolean migrated = false;
+        for (List<JsonObject> chain : chains.values()) {
+            Set<Long> predecessors = new HashSet<>();
+            Set<Long> successors = new HashSet<>();
+            Set<Long> legacyIds = new HashSet<>();
             for (JsonObject edge : chain) {
-                acc.updateData(collection + "_edges", storage, Json.createObjectBuilder()
-                        .add("id", edge.get("id")).add("chainid", next).build());
+                predecessors.add(edge.getJsonNumber("pre_job_id").longValue());
+                successors.add(edge.getJsonNumber("post_job_id").longValue());
+                Long id = chainidOf(edge);
+                if (id != null) {
+                    legacyIds.add(id);
+                }
             }
-            next++;
+
+            Set<Long> starts = new HashSet<>(predecessors);
+            starts.removeAll(successors);
+            if (predecessors.size() != chain.size() || successors.size() != chain.size()
+                    || starts.size() != 1 || legacyIds.size() > 1 || !followsWholeChain(chain, starts.iterator().next())) {
+                Logger.log("Could not migrate edges " + chain.stream().map(edge -> edge.get("id").toString()).toList()
+                        + ": expected one linear chain with at most one legacy chain ID.");
+                continue;
+            }
+
+            long startJobId = starts.iterator().next();
+            JsonArray jobs = acc.fetchData(storage, collection, null, "id,eq," + startJobId, null, null, null, null, null,
+                    Json.createObjectBuilder());
+            if (jobs.isEmpty()) {
+                throw new SmartDataAccessorException("Missing start job " + startJobId + " for legacy pipeline.");
+            }
+            JsonObject job = jobs.getJsonObject(0);
+            if (legacyIds.isEmpty() && maxId == Long.MAX_VALUE) {
+                throw new SmartDataAccessorException("No pipeline IDs remain for the legacy chain starting at " + startJobId + ".");
+            }
+            long id = legacyIds.isEmpty() ? ++maxId : legacyIds.iterator().next();
+            boolean hasLegacyTimer = job.get("start") instanceof JsonString || job.getInt("repeatsecs", 0) > 0;
+            boolean timerEnabled = hasLegacyTimer && job.getBoolean("active", false);
+            JsonObjectBuilder pipeline = Json.createObjectBuilder().add("id", id).add("startjob_id", startJobId)
+                    .add("name", job.getString("name", "Pipeline from job " + startJobId))
+                    .add("timerenabled", timerEnabled);
+            copyPipelineField(job, "priority", pipeline, "priority");
+            copyPipelineField(job, "start", pipeline, "timerstart");
+            copyPipelineField(job, "stop", pipeline, "timerstop");
+            copyPipelineField(job, "repeatsecs", pipeline, "timerrepeatsecs");
+
+            acc.saveData(storage, pipelineTable, pipeline.build(), Json.createObjectBuilder());
+            for (JsonObject edge : chain) {
+                acc.updateData(edgeTable, storage, Json.createObjectBuilder()
+                        .add("id", edge.get("id")).add("chainid", id).build());
+            }
+            if (timerEnabled) {
+                timedStarts.add(startJobId);
+            }
+            migrated = true;
+        }
+
+        if (migrated) {
+            acc.advancePipelineSequence(storage, pipelineTable, maxId);
+        }
+        return timedStarts;
+    }
+
+    private static boolean followsWholeChain(List<JsonObject> chain, long start) {
+        Map<Long, Long> next = new HashMap<>();
+        for (JsonObject edge : chain) {
+            next.put(edge.getJsonNumber("pre_job_id").longValue(), edge.getJsonNumber("post_job_id").longValue());
+        }
+        Long job = start;
+        while (job != null) {
+            job = next.remove(job);
+        }
+        return next.isEmpty();
+    }
+
+    private static void copyPipelineField(JsonObject job, String field, JsonObjectBuilder pipeline, String target) {
+        JsonValue value = job.get(field);
+        if (value != null && value != JsonValue.NULL) {
+            pipeline.add(target, value);
         }
     }
 
     private static long find(Map<Long, Long> parent, long job) {
-        Long up = parent.get(job);
-        return up == null ? job : find(parent, up);
+        long root = job;
+        while (parent.containsKey(root) && parent.get(root) != root) {
+            root = parent.get(root);
+        }
+        while (job != root) {
+            job = parent.put(job, root);
+        }
+        return root;
     }
 
     /** Compares the text column checkvalue by the JSON type of the result value. */
