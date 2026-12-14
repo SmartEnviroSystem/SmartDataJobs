@@ -157,6 +157,12 @@ public abstract class AbstractNetworkAction extends Action {
         }
     }
 
+    protected static String resolveCollection(String collection) {
+        return collection.contains("{mac}")
+                ? collection.replace("{mac}", getLocalMacAddress().orElse("000000000000").replace(":", ""))
+                : collection;
+    }
+
     public static String getUserAgent() {
         String hostname = "unknown";
         try {

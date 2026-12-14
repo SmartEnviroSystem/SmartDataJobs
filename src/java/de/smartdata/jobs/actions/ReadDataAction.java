@@ -139,7 +139,8 @@ public class ReadDataAction extends AbstractNetworkAction {
         }
 
         this.preJobField = params.getString("prejobfield", null);
-        this.useOutputRef = params.getBoolean("useoutputref", false);
+        this.useOutputRef = params.get("useoutputref") instanceof jakarta.json.JsonString flag
+                ? Boolean.parseBoolean(flag.getString()) : params.getBoolean("useoutputref", false);
 
     }
 
@@ -153,6 +154,16 @@ public class ReadDataAction extends AbstractNetworkAction {
         boolean sendPayload = this.requestMethod.equalsIgnoreCase("POST") || this.requestMethod.equalsIgnoreCase("PUT");
         if (sendPayload) {
             effectivePayload = getEffectivePayload(preJobField, requestBody);
+            if (inPipeline() && smartdataurl == null && effectivePayload instanceof JsonObject body
+                    && url.split("[?#]", 2)[0].matches("(?i).*/smartdatalyser/aggregation/temporalcluster/?")) {
+                // Lyser otherwise updates every input row before returning the aggregates.
+                for (JsonObject source : body.getJsonArray("datasources").getValuesAs(JsonObject.class)) {
+                    registerSource(SmartDataTable.from(source));
+                }
+                if (body.containsKey("processed_attr")) {
+                    effectivePayload = Json.createObjectBuilder(body).remove("processed_attr").build();
+                }
+            }
             result.add("calledWithBody", effectivePayload);
         }
 
@@ -173,9 +184,16 @@ public class ReadDataAction extends AbstractNetworkAction {
             SmartDataAccessor sda = new SmartDataAccessor(this.smartdataurl);
             try {
                 JsonObject outputRef = previousOutputRef();
+                if (inPipeline()) {
+                    JsonObject source = useOutputRef && outputRef != null ? outputRef : params;
+                    if (source != null && source.getString("collection", null) != null) {
+                        registerSource(new SmartDataTable(source.getString("storage", "public"),
+                                resolveCollection(source.getString("collection"))));
+                    }
+                }
                 JsonArray data;
                 if (useOutputRef && outputRef != null) {
-                    data = loadOutputReference(sda, outputRef);
+                    data = sda.loadOutputReference(outputRef);
                     result.add("outputRef", outputRef);
                 } else {
                     data = sda.fetchData(params, result);
@@ -191,6 +209,9 @@ public class ReadDataAction extends AbstractNetworkAction {
             // Handling for non SmartData API
             try {
                 String fullUrl = this.buildUrl(url, urlParams);
+                if (inPipeline()) {
+                    registerSource(SmartDataTable.fromUrl(fullUrl));
+                }
                 result.add("calledUrl", fullUrl);
 
                 // Request aufbauen
@@ -256,35 +277,14 @@ public class ReadDataAction extends AbstractNetworkAction {
         return result.build();
     }
 
+    private void registerSource(SmartDataTable source) {
+        if (source != null) {
+            getRun().getChainRun().registerSource(source.storage(), source.collection());
+        }
+    }
+
     private JsonObject previousOutputRef() {
         JsonObject previous = getPreJobsInfo() == null ? null : getPreJobsInfo().getJsonObject("result");
         return previous == null ? null : previous.getJsonObject("outputRef");
-    }
-
-    private JsonArray loadOutputReference(SmartDataAccessor accessor, JsonObject reference)
-            throws SmartDataAccessorException {
-        String storage = reference.getString("storage", null);
-        String collection = reference.getString("collection", null);
-        JsonArray ids = reference.getJsonArray("ids");
-        if (storage == null || storage.isBlank() || collection == null
-                || !collection.matches("[A-Za-z0-9_.-]{1,128}") || ids == null || ids.isEmpty()) {
-            throw new SmartDataAccessorException("Previous job contains an invalid outputRef.");
-        }
-        JsonArrayBuilder records = Json.createArrayBuilder();
-        for (JsonValue value : ids) {
-            if (!(value instanceof jakarta.json.JsonNumber number) || exactPositiveId(number) < 1) {
-                throw new SmartDataAccessorException("Previous job outputRef contains an invalid SmartData id.");
-            }
-            records.add(accessor.fetchRecordById(storage, collection, exactPositiveId(number)));
-        }
-        return records.build();
-    }
-
-    private long exactPositiveId(jakarta.json.JsonNumber number) throws SmartDataAccessorException {
-        try {
-            return number.longValueExact();
-        } catch (ArithmeticException ex) {
-            throw new SmartDataAccessorException("Previous job outputRef contains an invalid SmartData id.");
-        }
     }
 }

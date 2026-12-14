@@ -424,6 +424,46 @@ public class SmartDataAccessor {
         }
     }
 
+    public void createPipelineResult(String storage, String collection, JsonArray rows)
+            throws SmartDataAccessorException {
+        try (Connection connection = getConnection()) {
+            if (connection == null || connection.getAutoCommit()) {
+                throw new SmartDataAccessorException("Pipeline output requires a local JDBC job transaction.");
+            }
+            PipelineResultWriter.write(connection, storage, collection, rows);
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Could not save pipeline result: " + ex.getMessage());
+        }
+    }
+
+    public JsonArray loadOutputReference(JsonObject reference)
+            throws SmartDataAccessorException {
+        String storage = reference.getString("storage", null);
+        String collection = reference.getString("collection", null);
+        JsonArray ids = reference.getJsonArray("ids");
+        if (storage == null || storage.isBlank() || collection == null
+                || !collection.matches("[A-Za-z0-9_.-]{1,128}") || ids == null || ids.isEmpty()) {
+            throw new SmartDataAccessorException("Previous job contains an invalid outputRef.");
+        }
+        JsonArrayBuilder records = Json.createArrayBuilder();
+        for (JsonValue value : ids) {
+            long id = value instanceof JsonNumber number ? exactPositiveId(number) : -1;
+            if (id < 1) {
+                throw new SmartDataAccessorException("Previous job outputRef contains an invalid SmartData id.");
+            }
+            records.add(fetchRecordById(storage, collection, id));
+        }
+        return records.build();
+    }
+
+    private long exactPositiveId(JsonNumber number) throws SmartDataAccessorException {
+        try {
+            return number.longValueExact();
+        } catch (ArithmeticException ex) {
+            throw new SmartDataAccessorException("Previous job outputRef contains an invalid SmartData id.");
+        }
+    }
+
     /** Loads one SmartData record by its numeric identity through the REST API. */
     public JsonObject fetchRecordById(String storage, String collection, long id) throws SmartDataAccessorException {
         WebTarget target = WebTargetCreator.createWebTarget(smartdataurl + "/smartdata", "records")

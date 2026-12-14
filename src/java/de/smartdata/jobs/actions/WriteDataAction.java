@@ -13,7 +13,6 @@ import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonReader;
 import jakarta.json.JsonStructure;
 import jakarta.json.JsonValue;
-import jakarta.json.stream.JsonParser;
 import java.io.IOException;
 import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
@@ -35,6 +34,7 @@ public class WriteDataAction extends AbstractNetworkAction {
 
     private String url;
     private String smartdataurl;
+    private SmartDataTable target;
     private String requestMethod = "POST";
     private String username;
     private String userpwd;
@@ -58,7 +58,7 @@ public class WriteDataAction extends AbstractNetworkAction {
                 .add(Json.createObjectBuilder()
                         .add("name", "collection")
                         .add("type", "collection")
-                        .add("description", "Target collection (when useing Smartdata).")
+                        .add("description", "Leave unset for a new table per pipeline run. A fixed collection must differ from pipeline sources.")
                         .add("optional", true))
                 .add(Json.createObjectBuilder()
                         .add("name", "storage")
@@ -98,7 +98,7 @@ public class WriteDataAction extends AbstractNetworkAction {
                 .add(Json.createObjectBuilder()
                         .add("name", "syncedField")
                         .add("type", "string")
-                        .add("description", "Name of the field in the original datasets that should be set to true when dataset was succsessfully written.")
+                        .add("description", "Standalone synchronization only. Ignored in pipeline runs.")
                         .add("optional", true))
                 .build();
     }
@@ -138,14 +138,96 @@ public class WriteDataAction extends AbstractNetworkAction {
             urlParams = params.getString("urlparams");
         }
 
+        if (smartdataurl != null) {
+            JsonObject legacy = JsonValue.EMPTY_JSON_OBJECT;
+            if (urlParams != null && !urlParams.isBlank()) {
+                try (JsonReader reader = Json.createReader(new StringReader(urlParams))) {
+                    legacy = reader.readObject();
+                } catch (JsonException | ClassCastException ex) {
+                    throw new ActionConfigurationException("Invalid SmartData urlparams.");
+                }
+            }
+            String storage = targetParameter(params, legacy, "storage", "public");
+            String collection = params.containsKey("collection") || legacy.containsKey("collection")
+                    ? resolveCollection(targetParameter(params, legacy, "collection", null)) : null;
+            target = new SmartDataTable(storage, collection);
+        }
+
         this.preJobField = params.getString("prejobfield", null);
         this.syncedField = params.getString("syncedField", null);
+    }
+
+    private static String targetParameter(JsonObject params, JsonObject legacy, String key, String fallback)
+            throws ActionConfigurationException {
+        String value = params.getString(key, legacy.getString(key, fallback));
+        if (value == null || value.isBlank()) {
+            throw new ActionConfigurationException("Missing SmartData target " + key + ".");
+        }
+        if (legacy.containsKey(key) && !value.equals(legacy.getString(key))) {
+            throw new ActionConfigurationException("Conflicting SmartData target " + key + " in urlparams.");
+        }
+        return value;
+    }
+
+    private boolean isSource(SmartDataTable table) {
+        return inPipeline() && table != null && getRun().getChainRun().isSource(table.storage(), table.collection());
+    }
+
+    private JsonObject sourceConflict(JsonObjectBuilder result, SmartDataTable table) {
+        String message = table.sourceConflictMessage();
+        return result.add("state", "failed").add("statemsg", message)
+                .add("error", Json.createObjectBuilder().add("code", "SOURCE_AS_TARGET").add("message", message))
+                .build();
+    }
+
+    private JsonObject writePipelineResult(JsonObjectBuilder result) {
+        if (!inPipeline()) {
+            return result.add("state", "failed").add("statemsg", "Missing SmartData target collection.").build();
+        }
+        if (!(extractPreJobResult() instanceof JsonObject previous)
+                || !"finished".equals(previous.getString("state", "finished")) || previous.containsKey("error")) {
+            return result.add("state", "failed").add("statemsg", "Expected a successful pipeline predecessor.").build();
+        }
+        String storage = target.storage();
+        String collection = getRun().getChainRun().resultCollection();
+        SmartDataTable resultTable = new SmartDataTable(storage, collection);
+        if (isSource(resultTable)) {
+            return sourceConflict(result, resultTable);
+        }
+        SmartDataAccessor accessor = new SmartDataAccessor(smartdataurl);
+        try {
+            String field = preJobField == null ? "records" : preJobField;
+            JsonArray rows;
+            if (previous.get(field) instanceof JsonArray array) {
+                rows = array;
+            } else if (previous.get(field) instanceof JsonObject row && !"outputRef".equals(field)) {
+                rows = Json.createArrayBuilder().add(row).build();
+            } else if (("outputRef".equals(field) || ("records".equals(field) && !previous.containsKey(field)))
+                    && previous.get("outputRef") instanceof JsonObject reference) {
+                rows = accessor.loadOutputReference(reference);
+            } else {
+                throw new SmartDataAccessorException("Expected result records or a Python outputRef.");
+            }
+            accessor.createPipelineResult(storage, collection, rows);
+            return result.add("state", "finished").add("storage", storage).add("collection", collection)
+                    .add("chainrunid", getRun().getChainrunid().toString()).add("rowCount", rows.size()).build();
+        } catch (SmartDataAccessorException ex) {
+            return result.add("state", "failed").add("statemsg", ex.getMessage()).build();
+        }
     }
 
     @Override
     public JsonObject call() {
         long callStart = System.currentTimeMillis();
         JsonObjectBuilder result = Json.createObjectBuilder();
+
+        if (smartdataurl != null && target.collection() == null) {
+            return writePipelineResult(result);
+        }
+
+        if (smartdataurl != null && isSource(target)) {
+            return sourceConflict(result, target);
+        }
 
         // Create combined JsonValue from previous result (if exists) and configured request body
         JsonValue effectivePayload;
@@ -155,29 +237,22 @@ public class WriteDataAction extends AbstractNetworkAction {
             result.add("error", ex.getLocalizedMessage());
             return result.build();
         }
-        // Mark sets as syced sets
-        if (syncedField != null) {
+        boolean synchronize = !inPipeline() && syncedField != null;
+        if (synchronize) {
             effectivePayload = markAsSynced(effectivePayload, syncedField);
         }
 
         if (this.smartdataurl != null) {
             result.add("saveMethod", "WriteDataAction/SmartDataAccessor");
-            // Parse parameter
-            JsonObject params = null;
-            if (this.urlParams != null && !this.urlParams.isEmpty()) {
-                JsonParser parser = Json.createParser(new StringReader(this.urlParams));
-                parser.next();
-                params = parser.getObject();
-                if (params == null) {
-                    result.add("error", "Could not parse urlParams for SmartData parameters in WriteDataAction.");
-                    return result.build();
-                }
+            if (inPipeline() && (!target.storage().matches("[A-Za-z_][A-Za-z0-9_$]{0,62}")
+                    || !target.collection().matches("[A-Za-z_][A-Za-z0-9_$]{0,62}"))) {
+                return result.add("state", "failed").add("statemsg", "Invalid SmartData target identifier.").build();
             }
             // Handling for SmartData API
             SmartDataAccessor sda = new SmartDataAccessor(this.smartdataurl);
             try {
                 result.add("calledWithBody", effectivePayload);
-                sda.saveData(params, effectivePayload, result);
+                sda.saveData(target.storage(), target.collection(), effectivePayload, result);
                 result.add("state", "finished");
             } catch (SmartDataAccessorException ex) {
                 result.add("state", "failed");
@@ -188,6 +263,12 @@ public class WriteDataAction extends AbstractNetworkAction {
             // Handling for URL API
             try {
                 String fullUrl = buildUrl(this.url, this.urlParams);
+                if (inPipeline()) {
+                    SmartDataTable httpTarget = SmartDataTable.fromUrl(fullUrl);
+                    if (isSource(httpTarget)) {
+                        return sourceConflict(result, httpTarget);
+                    }
+                }
                 result.add("calledUrl", fullUrl);
 
                 result.add("calledWithBody", effectivePayload);
@@ -239,7 +320,7 @@ public class WriteDataAction extends AbstractNetworkAction {
 
                     // Rückgabe an ursprüngliche Datenquelle
                     JsonObject prevJob = getPreJobsInfo();
-                    if (prevJob != null && syncedField != null) {
+                    if (prevJob != null && synchronize) {
                         long tA1 = System.currentTimeMillis();
                         JsonObject params = prevJob.getJsonObject("params");
                         if (params != null) {

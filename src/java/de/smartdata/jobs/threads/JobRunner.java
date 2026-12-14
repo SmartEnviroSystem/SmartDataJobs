@@ -515,7 +515,7 @@ public class JobRunner {
                 throw new IllegalStateException("The start job >" + startjob + "< of pipeline >" + chainid + "< is inactive.");
             }
             PipelineRun run = new PipelineRun(smartdataurl, collection, storage, chainid, startjob,
-                    this.pipelineJobs(acc, storage, collection, pipeline), new ChainRun(chainid));
+                    this.pipelineJobs(acc, storage, collection, pipeline), new ChainRun(chainid, pipeline.getString("name", null)));
             JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
             JsonArrayBuilder waitingfor = Json.createArrayBuilder();
             boolean waits = false;

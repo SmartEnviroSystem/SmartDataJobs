@@ -42,6 +42,10 @@ public abstract class Action implements Callable<JsonObject> {
         return run;
     }
 
+    protected boolean inPipeline() {
+        return run != null && run.getChainid() != null;
+    }
+
     public void setRun(RunRecord run) {
         this.run = run;
     }

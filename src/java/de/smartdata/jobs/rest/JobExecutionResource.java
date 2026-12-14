@@ -8,6 +8,9 @@ import de.smartdata.jobs.data.SmartDataAccessor;
 import de.smartdata.jobs.data.SmartDataAccessorException;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
+import jakarta.json.JsonArrayBuilder;
+import jakarta.json.JsonException;
+import jakarta.json.JsonString;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.ws.rs.GET;
@@ -20,6 +23,7 @@ import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
+import java.io.StringReader;
 import java.util.NoSuchElementException;
 import java.util.UUID;
 
@@ -257,7 +261,7 @@ public class JobExecutionResource {
     @Operation(summary = "start one pipeline",
             description = "Starts the start job of the pipeline, its successors follow the pipeline's edges. "
                     + "Manual starts always run; timerenabled only switches the pipeline's timer. "
-                    + "The returned chainrunid identifies the run in the log and for /replay. "
+                    + "The returned chainrunid identifies the run in the log and for /replay and /pipelineWriteConflicts. "
                     + "While an earlier run belongs to the same pipeline or shares a job, the run gets state waiting "
                     + "and starts once those runs (waitingfor) are done.")
     @APIResponse(responseCode = "200", description = "Pipeline started or waiting",
@@ -459,6 +463,67 @@ public class JobExecutionResource {
         }
         try {
             jobrunner.getStates(smartdataurl, collection, storage).forEach(rob::add);
+            rob.setStatus(Response.Status.OK);
+        } catch (SmartDataAccessorException ex) {
+            rob.addException(ex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponse();
+    }
+
+    @GET
+    @Path("/pipelineWriteConflicts")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Read blocked writes to pipeline source tables",
+            description = "Returns recorded SOURCE_AS_TARGET errors for the chainrunid from /startPipeline. "
+                    + "The conflicts array is empty until a matching error is logged.")
+    @APIResponse(responseCode = "200", description = "Recorded write conflicts")
+    @APIResponse(responseCode = "400", description = "Missing or invalid chainrunid")
+    @APIResponse(responseCode = "500", description = "Could not read the run log")
+    public Response pipelineWriteConflicts(
+            @QueryParam("smartdataurl") String smartdataurl,
+            @QueryParam("collection") String collection,
+            @QueryParam("storage") String storage,
+            @QueryParam("chainrunid") String chainrunid) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        UUID runId;
+        try {
+            runId = UUID.fromString(chainrunid == null ? "" : chainrunid.trim());
+        } catch (IllegalArgumentException ex) {
+            rob.setStatus(Response.Status.BAD_REQUEST);
+            rob.addErrorMessage("chainrunid must be a UUID.");
+            return rob.toResponse();
+        }
+
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        } else if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        try {
+            SmartDataAccessor accessor = new SmartDataAccessor(smartdataurl);
+            JsonArray runs = accessor.fetchRunsOfChain(storage == null ? "public" : storage,
+                    collection == null ? "datajobs" : collection, runId);
+            JsonArrayBuilder conflicts = Json.createArrayBuilder();
+            for (JsonObject run : runs.getValuesAs(JsonObject.class)) {
+                if (!(run.get("result") instanceof JsonString loggedResult)) {
+                    continue;
+                }
+                try (var reader = Json.createReader(new StringReader(loggedResult.getString()))) {
+                    if (reader.readValue() instanceof JsonObject result
+                            && result.get("error") instanceof JsonObject error
+                            && Json.createValue("SOURCE_AS_TARGET").equals(error.get("code"))
+                            && error.get("message") instanceof JsonString message) {
+                        conflicts.add(Json.createObjectBuilder().add("runid", run.getString("runid"))
+                                .add("jobid", run.getJsonNumber("datajob_id"))
+                                .add("code", "SOURCE_AS_TARGET").add("message", message));
+                    }
+                } catch (JsonException ex) {
+                    // Older log rows can contain plain text in the result column.
+                }
+            }
+            rob.add("chainrunid", runId.toString());
+            rob.add("conflicts", conflicts.build());
             rob.setStatus(Response.Status.OK);
         } catch (SmartDataAccessorException ex) {
             rob.addException(ex);

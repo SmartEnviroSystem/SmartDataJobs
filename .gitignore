@@ -3,3 +3,6 @@
 /build/
 /target/
 .DF_Store
+/.idea/
+/SmartDataJobs.iml
+/src/.idea/

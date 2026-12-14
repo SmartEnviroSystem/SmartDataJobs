@@ -11,6 +11,47 @@ Diese Anleitung beschreibt den Vertrag für ein registriertes Skript, das als `P
 
 Die Datensätze selbst werden nie über stdin oder stdout übertragen.
 
+## Zieltabelle im Pipeline-Lauf
+
+Beispiel für einen Lauf mit zwei Verarbeitungsschritten:
+
+```text
+PythonAction (Normalisieren) → PythonAction (Filtern) → WriteData
+```
+
+Jedes Skript schreibt seine Zwischenergebnisse in eine eigene, vorhandene Collection. Verbinde die Jobs über aktive Kanten mit `propagateinput=true` und `runon=success`. Das nächste Skript erhält die IDs des vorherigen Schritts in `SMARTDATA_INPUT_REF`. Eine Action, die stattdessen Datensätze benötigt, kann über `ReadData` mit `useoutputref=true` und `requestmethod=GET` die Zeilen als `records` erhalten.
+
+Für die endgültige Ausgabe konfiguriere genau einen `WriteData`-Job am Ende. Verwende dieselbe SmartData-Instanz wie für die Zwischenablage. Beispiel für die Jobparameter:
+
+```json
+{
+  "smartdataurl": "https://smartdata.example/SmartData",
+  "storage": "smartmonitoring"
+}
+```
+
+In `datajobs_params` hat `smartdataurl` den Typ `url` und `storage` den Typ `string`. Ohne Storage gilt `public`. **Lass `collection` auch in `urlparams` weg**, um eine neue Tabelle pro Lauf anzulegen. Eine explizite Collection wählt den bisherigen Schreibweg in eine bestehende Tabelle. Widersprüchliche Zielangaben führen zu einem Konfigurationsfehler.
+
+Der automatische Schreibschritt übernimmt `records` aus dem direkten Vorgänger. Fehlt dieses Feld, lädt er die IDs aus `outputRef` über die SmartData-API. Mit `prejobfield` kannst du ein anderes Ergebnisfeld auswählen. Der Schritt benötigt eine lokale PostgreSQL-Verbindung mit CREATE-Recht im Zielschema. Der bereinigte Pipelinename wird auf 30 Zeichen begrenzt und mit der vollständigen Lauf-UUID ohne Bindestriche ergänzt. Beispiel für den Logeintrag:
+
+```json
+{
+  "state": "finished",
+  "storage": "smartmonitoring",
+  "collection": "luftqualitaet_550e8400e29b41d4a716446655440000",
+  "chainrunid": "550e8400-e29b-41d4-a716-446655440000",
+  "rowCount": 42
+}
+```
+
+Jedes Feld erhält eine Spalte mit dem passenden Typ `numeric`, `boolean`, `text` oder `jsonb` für gemischte, verschachtelte oder ausschließlich leere Werte. Der neue Primärschlüssel heißt `id`, bei Namenskonflikten erhält er führende Unterstriche. Ein leeres Array erzeugt eine leere Tabelle mit Primärschlüssel. Eine bereits vorhandene Tabelle gleichen Namens führt zum Fehler. Eine automatische Löschung der Zwischen- und Ergebnistabellen ist nicht vorgesehen.
+
+Bei einem Pipeline-Lauf merkt sich SmartDataJobs die bisher erkannten Quellen aus SmartData-Lesezugriffen, der zeitlichen Clusterung und Python-Eingaben einschließlich `outputRef`. Es vergleicht Storage und Collection unabhängig von Großschreibung und Instanz-URL. Ein Treffer lässt den Schreibschritt vor dem Aufruf fehlschlagen. Bei HTTP-URLs erkennt die Prüfung den Pfad `/smartdata/records/{collection}`. Externe Dienste und Skripte müssen sich selbst an das vereinbarte Ziel halten.
+
+Wird eine Quelle als Ziel konfiguriert, bricht der Schritt mit `error.code=SOURCE_AS_TARGET` ab. Der Client kann die Meldung auch nach dem Lauf über `GET /jobexecution/pipelineWriteConflicts?chainrunid=<UUID>` abrufen. Verwende dafür die Lauf-ID aus `startPipeline` und bei abweichender Konfiguration dieselben Werte für `smartdataurl`, `storage` und `collection`. Das Array `conflicts` enthält pro blockiertem Schritt `runid`, `jobid`, `code` und den Anzeigetext in `message`. Ein leeres Array bedeutet, dass bisher kein solcher Konflikt protokolliert wurde.
+
+In Pipelines ignoriert `WriteData` das Synchronisationsfeld `syncedField`. Bei `ReadData` mit dem SmartDataLyser-Endpunkt `aggregation/temporalcluster` entfällt `processed_attr` im ausgehenden Request. Filter auf diese Markierungen allein verhindern deshalb keine wiederholte Verarbeitung.
+
 ## Jobparameter
 
 - `scriptPath`: relativer `.py`-Pfad unterhalb des konfigurierten Skriptverzeichnisses; alternativ `scriptId` plus positive `scriptVersion`.

@@ -193,6 +193,18 @@ public class PythonAction extends Action {
         long startedAt = System.nanoTime();
         JsonObjectBuilder result = scriptReference();
         try {
+            if (inPipeline()) {
+                var chain = getRun().getChainRun();
+                chain.registerSource(storage, collection);
+                if (extractPreJobResult() instanceof JsonObject previous
+                        && previous.get("outputRef") instanceof JsonObject ref) {
+                    chain.registerSource(ref.getString("storage"), ref.getString("collection"));
+                }
+                if (chain.isSource(outputStorage, outputCollection)) {
+                    return failed(result, "SOURCE_AS_TARGET",
+                            new SmartDataTable(outputStorage, outputCollection).sourceConflictMessage(), startedAt);
+                }
+            }
             Configuration config = new Configuration("SmartDataJobs");
             RemotePythonExecutor executor = new RemotePythonExecutor(
                     required(config, "python.ssh.user"),
