@@ -376,6 +376,77 @@ public class SmartDataAccessor {
         return fetchDataViaRest(storage, collection, includes, filter, dateattr, start, end, order, limit, result);
     }
 
+    /** Reads timestamp-matching sources as PostgreSQL JSON, like the SmartData records API. */
+    public JsonArray fetchMatchingSource(String storage, String collection, int limit)
+            throws SmartDataAccessorException {
+        try (Connection connection = getConnection()) {
+            if (connection == null) {
+                return fetchDataViaRest(storage, collection, null, null, null, null, null, null,
+                        (long) limit, Json.createObjectBuilder());
+            }
+
+            // Serialize in PostgreSQL so numeric IDs and offset-bearing timestamps keep their precision.
+            String sql = "SELECT json_strip_nulls(row_to_json(source_row)) FROM (SELECT * FROM "
+                    + qualifiedTable(storage, collection) + " LIMIT ?) AS source_row";
+            JsonArrayBuilder records = Json.createArrayBuilder();
+            try (PreparedStatement query = connection.prepareStatement(sql)) {
+                query.setInt(1, limit);
+                try (ResultSet rows = query.executeQuery()) {
+                    while (rows.next()) {
+                        try (var reader = Json.createReader(new StringReader(rows.getString(1)))) {
+                            records.add(reader.readObject());
+                        }
+                    }
+                }
+            }
+            return records.build();
+        } catch (SQLException | jakarta.json.JsonException ex) {
+            throw new SmartDataAccessorException("Quelle „" + collection + "“ konnte nicht gelesen werden: "
+                    + ex.getMessage());
+        }
+    }
+
+    /** Resolves the selected timestamp column's type on the same connection used for matching. */
+    public String matchingTimestampType(String storage, String collection, String column)
+            throws SmartDataAccessorException {
+        try (Connection connection = getConnection()) {
+            if (connection != null) {
+                String sql = "SELECT data_type FROM information_schema.columns "
+                        + "WHERE table_schema = ? AND table_name = ? AND column_name = ?";
+                try (PreparedStatement query = connection.prepareStatement(sql)) {
+                    query.setString(1, storage);
+                    query.setString(2, collection);
+                    query.setString(3, column);
+                    try (ResultSet rows = query.executeQuery()) {
+                        return rows.next() ? rows.getString(1) : "";
+                    }
+                }
+            }
+
+            WebTarget target = WebTargetCreator.createWebTarget(smartdataurl + "/smartdata", "collection")
+                    .path(collection).queryParam("storage", storage);
+            try (Response response = target.request(MediaType.APPLICATION_JSON).get()) {
+                if (response.getStatus() != Response.Status.OK.getStatusCode()) {
+                    throw new SmartDataAccessorException("Spalten der Quelle „" + collection
+                            + "“ konnten nicht gelesen werden (HTTP " + response.getStatus() + ").");
+                }
+                try (var reader = Json.createReader(new StringReader(response.readEntity(String.class)))) {
+                    JsonArray attributes = reader.readObject().getJsonArray("attributes");
+                    if (attributes != null) {
+                        for (JsonObject attribute : attributes.getValuesAs(JsonObject.class)) {
+                            if (column.equals(attribute.getString("name", ""))) {
+                                return attribute.getString("type", "");
+                            }
+                        }
+                    }
+                    return "";
+                }
+            }
+        } catch (SQLException | jakarta.json.JsonException ex) {
+            throw new SmartDataAccessorException("Zeitspalte der Quelle „" + collection + "“ konnte nicht geprüft werden.");
+        }
+    }
+
     private JsonArray fetchDataViaRest(String storage, String collection, String includes, String filter,
             String dateattr, LocalDateTime start, LocalDateTime end, String order, Long limit, JsonObjectBuilder result)
             throws SmartDataAccessorException {

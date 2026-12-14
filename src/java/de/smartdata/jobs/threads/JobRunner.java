@@ -1426,6 +1426,13 @@ public class JobRunner {
             case "ReadData":
                 jobsaction = new ReadDataAction();
                 break;
+            case TemporalConsolidationAction.NAME:
+            case "TemporalConsolidationAction":
+                jobsaction = new TemporalConsolidationAction();
+                break;
+            case TimestampMatchingAction.NAME:
+                jobsaction = new TimestampMatchingAction();
+                break;
             case "WriteData":
                 jobsaction = new WriteDataAction();
                 break;

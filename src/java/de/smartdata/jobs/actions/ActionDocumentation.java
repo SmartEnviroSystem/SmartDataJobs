@@ -28,6 +28,8 @@ public class ActionDocumentation {
         actions.add(new CreateFlagFileAction());
         actions.add(new DeleteDataAction());
         actions.add(new PythonAction());
+        actions.add(new TemporalConsolidationAction());
+        actions.add(new TimestampMatchingAction());
         
         // Create documentation
         for(Action curAction : actions) {
@@ -37,6 +39,8 @@ public class ActionDocumentation {
             jab.add(job);
         }
         
+        jab.add(Json.createObjectBuilder().add("name", "WriteData")
+                .add("params", new WriteDataAction().getParamsDescription()));
         return jab.build();
     }
 }
