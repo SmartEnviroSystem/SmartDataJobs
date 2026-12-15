@@ -33,6 +33,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -46,6 +47,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /**
  * Manages and runs jobs.
@@ -122,6 +124,7 @@ public class JobRunner {
         volatile boolean running;
         volatile boolean stopped;
         volatile RunRecord current;
+        boolean actionFinished;
 
         Schedule(JobMode mode, boolean repeating) {
             this.mode = mode;
@@ -195,16 +198,15 @@ public class JobRunner {
     public synchronized JsonArray startAll(String smartdataurl, String collection, String storage) throws JobRunnerException {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         try {
-            this.assignChainIds(acc, storage, collection);
+            Set<Long> pipelineStarts = this.assignChainIds(acc, storage, collection);
             // Jobs array from database
             JsonObjectBuilder result = Json.createObjectBuilder();
             JsonArray jobs = acc.fetchData(storage, collection, null, null, null, null, null, null, null, result);
             // Jobs array for output (because fetched one is not modifyable)
             JsonArrayBuilder jobinfos = Json.createArrayBuilder();
             for (JsonObject job : jobs.getValuesAs(JsonObject.class)) {
-                // Do not start jobs without start time
-                Boolean active = job.getBoolean("active", false);
-                if (active == false) {
+                // A pipeline timer owns execution of its start job.
+                if (!job.getBoolean("active", false) || pipelineStarts.contains(job.getJsonNumber("id").longValue())) {
                     continue;
                 }
 
@@ -347,6 +349,14 @@ public class JobRunner {
                 return returnJson.build();
             }
 
+            boolean stoppable = mode != JobMode.PIPELINE || job.getBoolean("stoppable", true);
+            synchronized (pipelineLock) {
+                if (runRecord.getChainRun().stopBeforeJob(stoppable)) {
+                    runRecord.setRunstate("stopped");
+                    return returnJson.add("state", "stopped").build();
+                }
+            }
+
             // Get jobs action
             final Action jobsaction = getJobAction(job);
 
@@ -442,7 +452,8 @@ public class JobRunner {
             ScheduledExecutorService executor = priority > 0 ? priorityExecutor : executorService;
             // Publish the schedule before its first tick can begin.
             synchronized (pipelineLock) {
-                if (runRecord.getChainRun().isStopped()) {
+                if (runRecord.getChainRun().stopBeforeJob(stoppable)) {
+                    runRecord.setRunstate("stopped");
                     return returnJson.add("state", "stopped").build();
                 }
                 JobSchedules group = jobSchedules.getOrDefault(jobCode, new JobSchedules());
@@ -608,19 +619,21 @@ public class JobRunner {
         return jobs;
     }
 
-    /** Stops the pipeline's timer and the jobs of the pipeline that are executing right now. */
     public JsonObject stopPipeline(String smartdataurl, String collection, String storage, long chainid) throws JobRunnerException {
         JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
         try {
             SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
             Set<Long> jobs = this.pipelineJobs(acc, storage, collection, this.loadPipeline(acc, storage, collection, chainid));
-            List<Long> unstoppable = jobs.stream().filter(job -> !this.isStoppable(smartdataurl, collection, storage, job)).toList();
-            if (!unstoppable.isEmpty()) {
-                throw new IllegalStateException("Pipeline >" + chainid + "< is not stoppable, its jobs " + unstoppable + " are not stoppable.");
+            Set<Long> stoppable = jobs.stream()
+                    .filter(job -> this.isStoppable(smartdataurl, collection, storage, job))
+                    .collect(Collectors.toSet());
+            if (stoppable.isEmpty()) {
+                throw new IllegalStateException("Pipeline >" + chainid + "< has no stoppable job.");
             }
 
             JsonArrayBuilder cancelled = Json.createArrayBuilder();
             JsonArrayBuilder stopped = Json.createArrayBuilder();
+            boolean stopping = false;
             synchronized (pipelineLock) {
                 Schedule timer = pipelineTimers.remove(new JobKey(smartdataurl, collection, storage, chainid));
                 result.add("timer", timer != null && timer.stop(true) ? "stopped" : "none");
@@ -634,23 +647,31 @@ public class JobRunner {
                 Set<ChainRun> owners = new HashSet<>();
                 for (PipelineRun active : activePipelineRuns) {
                     if (active.inScope(smartdataurl, collection, storage) && active.chainid() == chainid) {
-                        active.chainRun().stop();
+                        active.chainRun().requestStop();
                         owners.add(active.chainRun());
                     }
                 }
-                // Cancel the exact schedule, including a job submitted but not yet executing.
                 for (Entry<JobKey, JobSchedules> entry : new ArrayList<>(jobSchedules.entrySet())) {
                     for (Schedule schedule : List.copyOf(entry.getValue().entries)) {
                         RunRecord run = schedule.current;
-                        if (owners.contains(run.getChainRun()) && cancelSchedule(entry.getKey(), schedule, true)) {
+                        if (!owners.contains(run.getChainRun()) || schedule.actionFinished || schedule.future.isDone()) {
+                            continue;
+                        }
+                        if (!stoppable.contains(run.getJobid())) {
+                            stopping |= schedule.running;
+                            continue;
+                        }
+                        run.getChainRun().stop();
+                        if (cancelSchedule(entry.getKey(), schedule, true)) {
                             stopped.add(run.getJobid());
                         }
                     }
                 }
+                stopping |= owners.stream().anyMatch(owner -> !owner.isStopped());
             }
             result.add("cancelledruns", cancelled);
             this.startWaitingPipelineRuns();
-            return result.add("stoppedjobs", stopped).add("state", "stopped").build();
+            return result.add("stoppedjobs", stopped).add("state", stopping ? "stopping" : "stopped").build();
         } catch (SmartDataAccessorException ex) {
             JobRunnerException jrex = new JobRunnerException(ex.getLocalizedMessage());
             jrex.initCause(ex);
@@ -839,8 +860,27 @@ public class JobRunner {
             JsonObjectBuilder result = Json.createObjectBuilder();
             // Jobs array from database
             JsonArray chainedjobs = acc.fetchData(storage, collection + "_edges", null, "pre_job_id,eq," + pre_job_id, null, null, null, null, null, result);
-            for (int i = 0; i < chainedjobs.size(); i++) {
-                JsonObject jobparam = chainedjobs.getJsonObject(i);
+            JsonObject resultObj = jobinfo.getJsonObject("result");
+            boolean preFailed = resultObj != null && RunOutcome.from(resultObj).isError();
+
+            // Apply the chain-wide failure policy before any successor can start.
+            if (preFailed) {
+                for (JsonObject edge : chainedjobs.getValuesAs(JsonObject.class)) {
+                    if (parentrun.getChainid().equals(chainidOf(edge)) && edge.getBoolean("active")
+                            && "fail".equals(edge.getString("onerror", "skip"))) {
+                        parentrun.getChainRun().stop();
+                        long successorId = edge.getJsonNumber("post_job_id").longValue();
+                        Logger.log("Stopped chain run because the predecessor failed and edge to job >" + successorId + "< has onerror=fail.");
+                        results.add("Stopped chain run because the predecessor failed and edge to job >" + successorId + "< has onerror=fail.");
+                        return results;
+                    }
+                }
+            }
+
+            for (JsonObject jobparam : chainedjobs.getValuesAs(JsonObject.class)) {
+                if (parentrun.getChainRun().isStopped()) {
+                    break;
+                }
                 Long post_job_id = jobparam.getJsonNumber("post_job_id").longValue();
                 if (!parentrun.getChainid().equals(chainidOf(jobparam))) {
                     continue;
@@ -863,16 +903,9 @@ public class JobRunner {
                 // failed state. Only onerror=fail actively stops the chain run
                 // when the predecessor failed; onerror=run forces the successor
                 // to start despite the failure (compensation/cleanup job).
-                JsonObject resultObj = jobinfo.getJsonObject("result");
-                boolean preFailed = resultObj != null && RunOutcome.from(resultObj).isError();
                 if (("success".equals(runon) && preFailed) || ("error".equals(runon) && !preFailed)) {
                     results.add("Did not execute chained job >" + post_job_id + "< because the edge runs on " + runon + ".");
                     continue;
-                }
-                if (preFailed && "fail".equals(onerror)) {
-                    Logger.log("Did not start chained job >" + post_job_id + "< and stopped chain run because onerror=fail (predecessor failed).");
-                    results.add("Did not execute chained job >" + post_job_id + "< because predecessor failed and onerror=fail stops the chain run.");
-                    return results; // stop the whole chain run
                 }
                 boolean forceStartOnError = preFailed && "run".equals(onerror);
 
@@ -1483,7 +1516,13 @@ public class JobRunner {
      * run bookkeeping and continues the chain with run lineage.
      */
     private void runJobAsync(Action jobsaction, String smartdataurl, String collection, String storage, JsonObject job, long jobid, LocalDateTime stop, JsonObject params, RunRecord run, Schedule schedule) {
+        JobKey jobCode = new JobKey(smartdataurl, collection, storage, jobid);
         synchronized (pipelineLock) {
+            if (schedule.mode == JobMode.PIPELINE && run.getChainRun().hasReachedRequestedStop()) {
+                run.setRunstate("stopped");
+                cancelSchedule(jobCode, schedule, false);
+                return;
+            }
             if (!schedule.begin()) {
                 run.close();
                 return;
@@ -1491,7 +1530,6 @@ public class JobRunner {
         }
         Logger.startProcess(jobid + " (" + job.getString("name", "") + "):" + Instant.now().toString());
         Logger.log("Now running runnableTask for job >" + jobid + "<");
-        JobKey jobCode = new JobKey(smartdataurl, collection, storage, jobid);
 
         // Each execution gets its own runid. A root tick starts a new chain run,
         // a successor keeps its lineage (a repeating one gets a new runid per tick).
@@ -1579,7 +1617,11 @@ public class JobRunner {
                 Logger.log("Could not apply result TTL for job >" + jobid + "<: " + ttlex.getLocalizedMessage());
             }
 
-            boolean stoppedMeanwhile = schedule.stopped;
+            boolean stoppedMeanwhile;
+            synchronized (pipelineLock) {
+                schedule.actionFinished = true;
+                stoppedMeanwhile = schedule.stopped;
+            }
             if (stoppedMeanwhile) {
                 // A stop is no failure: keep the result, but replay must not resume it.
                 currun.setRunstate("stopped");
@@ -1640,72 +1682,225 @@ public class JobRunner {
         return edge.get("chainid") instanceof JsonNumber id ? id.longValue() : null;
     }
 
-    /** Creates a pipeline for each linear group of edges without one; branched or shared edges need one by hand. */
-    private void assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
-        JsonArray edges = acc.fetchData(storage, collection + "_edges", null, null, null, null, null, null, null, Json.createObjectBuilder());
-        // Ids are set here: preset pipelines are inserted with fixed ids and do not advance the sequence.
-        long next = 1;
-        for (JsonObject pipeline : acc.fetchData(storage, collection + "_pipelines", null, null, null, null, null, null, null, Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
-            next = Math.max(next, pipeline.getJsonNumber("id").longValue() + 1);
+    /** Prepares the legacy pipeline schema and converts linear chains without scheduling jobs. */
+    public synchronized JsonObject migrateLegacyPipelines(String smartdataurl, String schemaSql, JsonObject expected)
+            throws SmartDataAccessorException {
+        String storage = "smartmonitoring";
+        String collection = "datajobs";
+        SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+        JobTransaction transaction = JobTransaction.begin();
+        try {
+            JsonObject schema = acc.prepareLegacyPipelineSchema(schemaSql);
+            acc.lockPipelineMigration(storage, collection);
+            LegacyMigration migration = planLegacyPipelines(acc, storage, collection);
+            JsonObject plan = migration.preview(schema.getBoolean("needed"));
+            if (schema.containsKey("edgeRecovery")) {
+                plan = Json.createObjectBuilder(plan).add("edgeRecovery", schema.get("edgeRecovery")).build();
+            }
+            if (expected != null && !plan.equals(expected)) {
+                throw new IllegalStateException("Die Daten haben sich geändert. Bitte die Vorschau neu laden.");
+            }
+            if (expected != null) {
+                applyLegacyPipelines(acc, storage, collection, migration);
+            }
+            finishLegacyMigration(transaction, expected != null);
+            return plan;
+        } finally {
+            transaction.end(false);
         }
-        Map<Long, Integer> outgoing = new HashMap<>();
-        Map<Long, Integer> incoming = new HashMap<>();
-        Map<Long, Long> parent = new HashMap<>();
-        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
-            long pre = edge.getJsonNumber("pre_job_id").longValue();
-            long post = edge.getJsonNumber("post_job_id").longValue();
-            outgoing.merge(pre, 1, Integer::sum);
-            incoming.merge(post, 1, Integer::sum);
-            if (chainidOf(edge) == null && find(parent, pre) != find(parent, post)) {
-                parent.put(find(parent, pre), find(parent, post));
+    }
+
+    /** Converts legacy linear chains and returns the jobs scheduled by pipeline timers. */
+    private Set<Long> assignChainIds(SmartDataAccessor acc, String storage, String collection) throws SmartDataAccessorException {
+        JobTransaction transaction = JobTransaction.begin();
+        try {
+            acc.lockPipelineMigration(storage, collection);
+            LegacyMigration migration = planLegacyPipelines(acc, storage, collection);
+            for (JsonValue edges : migration.unassigned()) {
+                Logger.log("Could not migrate edges " + edges + ": expected one linear chain with at most one legacy chain ID.");
+            }
+            applyLegacyPipelines(acc, storage, collection, migration);
+            finishLegacyMigration(transaction, true);
+            return migration.timedStarts();
+        } finally {
+            transaction.end(false);
+        }
+    }
+
+    private static void finishLegacyMigration(JobTransaction transaction, boolean commit)
+            throws SmartDataAccessorException {
+        String error = transaction.end(commit);
+        if (error != null) {
+            throw new SmartDataAccessorException(error);
+        }
+    }
+
+    private record LegacyPipeline(JsonObject settings, List<String> edges) {}
+
+    private record LegacyMigration(List<LegacyPipeline> pipelines, Set<Long> timedStarts,
+            JsonArray unassigned, long maxId) {
+
+        JsonObject preview(boolean schemaNeeded) {
+            JsonArrayBuilder rows = Json.createArrayBuilder();
+            for (LegacyPipeline pipeline : pipelines) {
+                JsonObject settings = pipeline.settings();
+                JsonArrayBuilder edges = Json.createArrayBuilder();
+                pipeline.edges().forEach(edges::add);
+                rows.add(Json.createObjectBuilder(settings)
+                        .add("id", settings.get("id").toString())
+                        .add("startjob_id", settings.get("startjob_id").toString())
+                        .add("edges", edges));
+            }
+            return Json.createObjectBuilder().add("schemaNeeded", schemaNeeded)
+                    .add("pipelines", rows).add("unassigned", unassigned).build();
+        }
+    }
+
+    private LegacyMigration planLegacyPipelines(SmartDataAccessor acc, String storage, String collection)
+            throws SmartDataAccessorException {
+        String edgeTable = collection + "_edges";
+        String pipelineTable = collection + "_pipelines";
+        List<JsonObject> edges = acc.fetchData(storage, edgeTable, null, null, null, null, null, "id,ASC", null,
+                Json.createObjectBuilder()).getValuesAs(JsonObject.class);
+        Set<Long> pipelineIds = new HashSet<>();
+        Set<Long> timedStarts = new HashSet<>();
+        long maxId = 0;
+        for (JsonObject pipeline : acc.fetchData(storage, pipelineTable, null, null, null, null, null, null, null,
+                Json.createObjectBuilder()).getValuesAs(JsonObject.class)) {
+            long id = pipeline.getJsonNumber("id").longValue();
+            pipelineIds.add(id);
+            maxId = Math.max(maxId, id);
+            if (pipeline.getBoolean("timerenabled", false)) {
+                timedStarts.add(pipeline.getJsonNumber("startjob_id").longValue());
             }
         }
 
-        Map<Long, List<JsonObject>> unassigned = new HashMap<>();
-        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
-            if (chainidOf(edge) == null) {
-                unassigned.computeIfAbsent(find(parent, edge.getJsonNumber("pre_job_id").longValue()), k -> new ArrayList<>()).add(edge);
-            }
-        }
-        for (List<JsonObject> chain : unassigned.values()) {
-            Set<Long> first = new HashSet<>();
-            Set<Long> jobs = new HashSet<>();
-            chain.forEach(edge -> first.add(edge.getJsonNumber("pre_job_id").longValue()));
-            chain.forEach(edge -> jobs.add(edge.getJsonNumber("post_job_id").longValue()));
-            first.removeAll(jobs);
-            jobs.addAll(first);
-            boolean linear = first.size() == 1 && chain.size() == jobs.size() - 1
-                    && jobs.stream().allMatch(job -> outgoing.getOrDefault(job, 0) <= 1 && incoming.getOrDefault(job, 0) <= 1);
-            if (!linear) {
-                Logger.log("Chain edges " + chain.stream().map(edge -> edge.get("id").toString()).toList()
-                        + " need a pipeline: they branch, loop or share a job with another pipeline.");
+        Map<Long, Long> parent = new HashMap<>();
+        Map<Long, Long> legacyMembers = new HashMap<>();
+        List<JsonObject> legacyEdges = new ArrayList<>();
+        for (JsonObject edge : edges) {
+            Long id = chainidOf(edge);
+            if (id != null && pipelineIds.contains(id)) {
                 continue;
             }
-            long startjob = first.iterator().next();
-            // The pipeline takes over the timer of its start job.
-            JsonObject job = acc.fetchData(storage, collection, null, "id,eq," + startjob, null, null, null, null, null, Json.createObjectBuilder()).getJsonObject(0);
-            JsonObjectBuilder pipeline = Json.createObjectBuilder().add("id", next)
-                    .add("name", job.getString("name", "Pipeline from job " + startjob)).add("startjob_id", startjob);
-            pipeline.add("timerenabled", job.getBoolean("active", false));
-            if (job.containsKey("repeatsecs") && !job.isNull("repeatsecs")) {
-                pipeline.add("timerrepeatsecs", job.get("repeatsecs"));
+            long pre = edge.getJsonNumber("pre_job_id").longValue();
+            long post = edge.getJsonNumber("post_job_id").longValue();
+            parent.put(find(parent, pre), find(parent, post));
+            if (id != null) {
+                maxId = Math.max(maxId, id);
+                Long previous = legacyMembers.putIfAbsent(id, pre);
+                if (previous != null) {
+                    parent.put(find(parent, previous), find(parent, pre));
+                }
             }
-            if (job.containsKey("priority") && !job.isNull("priority")) {
-                pipeline.add("priority", job.get("priority"));
-            }
-            acc.saveData(storage, collection + "_pipelines", pipeline.build(), Json.createObjectBuilder());
-            acc.updateData(collection, storage, Json.createObjectBuilder().add("id", startjob).add("repeatsecs", 0).build());
+            legacyEdges.add(edge);
+        }
+
+        Map<Long, List<JsonObject>> chains = new LinkedHashMap<>();
+        for (JsonObject edge : legacyEdges) {
+            long pre = edge.getJsonNumber("pre_job_id").longValue();
+            chains.computeIfAbsent(find(parent, pre), key -> new ArrayList<>()).add(edge);
+        }
+
+        List<LegacyPipeline> planned = new ArrayList<>();
+        JsonArrayBuilder unassigned = Json.createArrayBuilder();
+        for (List<JsonObject> chain : chains.values()) {
+            List<String> edgeIds = chain.stream().map(edge -> edge.get("id").toString()).toList();
+            Set<Long> predecessors = new HashSet<>();
+            Set<Long> successors = new HashSet<>();
+            Set<Long> legacyIds = new HashSet<>();
             for (JsonObject edge : chain) {
-                acc.updateData(collection + "_edges", storage, Json.createObjectBuilder()
-                        .add("id", edge.get("id")).add("chainid", next).build());
+                predecessors.add(edge.getJsonNumber("pre_job_id").longValue());
+                successors.add(edge.getJsonNumber("post_job_id").longValue());
+                Long id = chainidOf(edge);
+                if (id != null) {
+                    legacyIds.add(id);
+                }
             }
-            next++;
+
+            Set<Long> starts = new HashSet<>(predecessors);
+            starts.removeAll(successors);
+            if (predecessors.size() != chain.size() || successors.size() != chain.size()
+                    || starts.size() != 1 || legacyIds.size() > 1 || !followsWholeChain(chain, starts.iterator().next())) {
+                JsonArrayBuilder blocked = Json.createArrayBuilder();
+                edgeIds.forEach(blocked::add);
+                unassigned.add(blocked);
+                continue;
+            }
+
+            long startJobId = starts.iterator().next();
+            JsonArray jobs = acc.fetchData(storage, collection, null, "id,eq," + startJobId, null, null, null, null, null,
+                    Json.createObjectBuilder());
+            if (jobs.isEmpty()) {
+                throw new SmartDataAccessorException("Missing start job " + startJobId + " for legacy pipeline.");
+            }
+            JsonObject job = jobs.getJsonObject(0);
+            if (legacyIds.isEmpty() && maxId == Long.MAX_VALUE) {
+                throw new SmartDataAccessorException("No pipeline IDs remain for the legacy chain starting at " + startJobId + ".");
+            }
+            long id = legacyIds.isEmpty() ? ++maxId : legacyIds.iterator().next();
+            boolean hasLegacyTimer = job.get("start") instanceof JsonString || job.getInt("repeatsecs", 0) > 0;
+            boolean timerEnabled = hasLegacyTimer && job.getBoolean("active", false);
+            JsonObjectBuilder pipeline = Json.createObjectBuilder().add("id", id).add("startjob_id", startJobId)
+                    .add("name", job.getString("name", "Pipeline from job " + startJobId))
+                    .add("timerenabled", timerEnabled);
+            copyPipelineField(job, "priority", pipeline, "priority");
+            copyPipelineField(job, "start", pipeline, "timerstart");
+            copyPipelineField(job, "stop", pipeline, "timerstop");
+            copyPipelineField(job, "repeatsecs", pipeline, "timerrepeatsecs");
+
+            planned.add(new LegacyPipeline(pipeline.build(), edgeIds));
+            if (timerEnabled) {
+                timedStarts.add(startJobId);
+            }
+        }
+        return new LegacyMigration(planned, timedStarts, unassigned.build(), maxId);
+    }
+
+    private void applyLegacyPipelines(SmartDataAccessor acc, String storage, String collection,
+            LegacyMigration migration) throws SmartDataAccessorException {
+        String pipelineTable = collection + "_pipelines";
+        String edgeTable = collection + "_edges";
+        for (LegacyPipeline pipeline : migration.pipelines()) {
+            acc.saveData(storage, pipelineTable, pipeline.settings(), Json.createObjectBuilder());
+            for (String id : pipeline.edges()) {
+                acc.updateData(edgeTable, storage, Json.createObjectBuilder()
+                        .add("id", Long.parseLong(id)).add("chainid", pipeline.settings().get("id")).build());
+            }
+        }
+        if (!migration.pipelines().isEmpty()) {
+            acc.advancePipelineSequence(storage, pipelineTable, migration.maxId());
+        }
+    }
+
+    private static boolean followsWholeChain(List<JsonObject> chain, long start) {
+        Map<Long, Long> next = new HashMap<>();
+        for (JsonObject edge : chain) {
+            next.put(edge.getJsonNumber("pre_job_id").longValue(), edge.getJsonNumber("post_job_id").longValue());
+        }
+        Long job = start;
+        while (job != null) {
+            job = next.remove(job);
+        }
+        return next.isEmpty();
+    }
+
+    private static void copyPipelineField(JsonObject job, String field, JsonObjectBuilder pipeline, String target) {
+        JsonValue value = job.get(field);
+        if (value != null && value != JsonValue.NULL) {
+            pipeline.add(target, value);
         }
     }
 
     private static long find(Map<Long, Long> parent, long job) {
-        Long up = parent.get(job);
-        return up == null ? job : find(parent, up);
+        long root = job;
+        while (parent.containsKey(root) && parent.get(root) != root) {
+            root = parent.get(root);
+        }
+        while (job != root) {
+            job = parent.put(job, root);
+        }
+        return root;
     }
 
     /** Compares the text column checkvalue by the JSON type of the result value. */
