@@ -307,19 +307,18 @@ public class JobExecutionResource {
         return rob.toResponseStream();
     }
 
-    // A pipeline is stoppable when all of its jobs are stoppable (datajobs.stoppable).
     @GET
     @Path("/stopPipeline")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "stop one pipeline",
-            description = "Stops the pipeline's timer and its jobs that are executing; their successors are not started. "
-                    + "Waiting runs of the pipeline are cancelled (cancelledruns).")
-    @APIResponse(responseCode = "200", description = "Pipeline stopped",
+            description = "Stops the timer and cancels waiting runs. Cancels current stoppable jobs immediately "
+                    + "or stops the run before the next stoppable job. The state is stopping while a stop is pending.")
+    @APIResponse(responseCode = "200", description = "Pipeline stop accepted",
             content = @Content(mediaType = "application/json",
                     example = "{\"pipeline\": 1, \"timer\": \"stopped\", \"cancelledruns\": [], \"stoppedjobs\": [7], \"state\": \"stopped\"}"))
     @APIResponse(responseCode = "400", description = "id missing")
     @APIResponse(responseCode = "404", description = "No pipeline with this id")
-    @APIResponse(responseCode = "409", description = "A job of the pipeline is not stoppable, nothing was stopped")
+    @APIResponse(responseCode = "409", description = "The pipeline has no stoppable job")
     @APIResponse(responseCode = "500", description = "Error message")
     public Response stopPipeline(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
