@@ -19,6 +19,7 @@ public class ChainRun {
     private final AtomicInteger open = new AtomicInteger();
     private volatile Runnable onDone;
     private volatile boolean stopped;
+    private boolean stopRequested;
 
     public void stop() {
         stopped = true;
@@ -26,6 +27,21 @@ public class ChainRun {
 
     public boolean isStopped() {
         return stopped;
+    }
+
+    public void requestStop() {
+        stopRequested = true;
+    }
+
+    public boolean hasReachedRequestedStop() {
+        return stopRequested && isStopped();
+    }
+
+    public boolean stopBeforeJob(boolean stoppable) {
+        if (stopRequested && stoppable) {
+            stop();
+        }
+        return isStopped();
     }
 
     public ChainRun(Long chainid) {
