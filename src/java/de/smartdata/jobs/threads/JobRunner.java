@@ -89,6 +89,9 @@ public class JobRunner {
 
     private enum JobMode { TIMED, ONCE, PIPELINE }
 
+    /** Failures a retry cannot fix. */
+    private static final Set<String> NOT_RETRYABLE = Set.of("misconfigured", "http_4xx");
+
     private static class JobSchedules {
         final List<Schedule> entries = new ArrayList<>();
         // Timer ticks and independent runs of this job may become due together.
@@ -429,7 +432,7 @@ public class JobRunner {
                     : null;
 
             long repeatsecs = timed ? job.getInt("repeatsecs", 0) : 0;
-            long delay = timed ? this.calculateDelay(start, repeatsecs) : 0;
+            long delay = timed ? this.calculateDelay(start, repeatsecs) : runRecord.getRetry() > 0 ? runRecord.getRetrydelaysecs() : 0;
 
             if (delay < 0) {
                 returnJson.add("state", "skipped");
@@ -468,7 +471,7 @@ public class JobRunner {
                 }
                 Runnable task = () -> {
                     synchronized (group.executionLock) {
-                        runJobAsync(jobsaction, smartdataurl, collection, storage, job, jobid, end, jobparamobj, runRecord, schedule);
+                        runJobAsync(jobsaction, smartdataurl, collection, storage, job, jobid, end, jobparamobj, preJobInfo, runRecord, schedule);
                     }
                 };
                 if (repeatsecs == 0) {
@@ -980,6 +983,9 @@ public class JobRunner {
 
             RunRecord successorRun = parentrun.getChainRun().newRun(parentrun, post_job_id);
             successorRun.setAttempt(this.countAttempts(smartdataurl, collection, storage, post_job_id, parentrun.getChainrunid()) + 1);
+            if (chainEdge != null) {
+                successorRun.setRetryPolicy(chainEdge.getInt("maxretries", 0), chainEdge.getInt("retrydelaysecs", 0));
+            }
 
             JsonObject preJobInfo = jobinfo;
             if (chainEdge != null && !chainEdge.getBoolean("propagateinput", true)) {
@@ -1300,7 +1306,7 @@ public class JobRunner {
             }
             int step = run.getInt("step", 0);
             String state = run.getString("runstate", "");
-            boolean unfinished = !"finished".equals(state) && !"replayed".equals(state);
+            boolean unfinished = !Set.of("finished", "replayed", "retried").contains(state);
             if (!rerun.contains(id) && !id.equals(resumePoint.toString()) && !(i >= resumeIndex && unfinished)) {
                 continue;
             }
@@ -1356,6 +1362,8 @@ public class JobRunner {
                 action = "re-execute";
             } else if (reused.contains(id)) {
                 action = "reuse";
+            } else if ("retried".equals(runstate)) {
+                planStep.add("reason", "a later attempt replaced this run");
             } else if (i > resumeIndex && ("finished".equals(runstate) || "replayed".equals(runstate))) {
                 planStep.add("reason", "already completed; rerunning this step requires force");
             } else if (i < resumeIndex && !"finished".equals(runstate) && !"replayed".equals(runstate)) {
@@ -1543,7 +1551,7 @@ public class JobRunner {
      * Executes the action asynchronously, writes the run log with the full
      * run bookkeeping and continues the chain with run lineage.
      */
-    private void runJobAsync(Action jobsaction, String smartdataurl, String collection, String storage, JsonObject job, long jobid, LocalDateTime stop, JsonObject params, RunRecord run, Schedule schedule) {
+    private void runJobAsync(Action jobsaction, String smartdataurl, String collection, String storage, JsonObject job, long jobid, LocalDateTime stop, JsonObject params, JsonObject preJobInfo, RunRecord run, Schedule schedule) {
         JobKey jobCode = new JobKey(smartdataurl, collection, storage, jobid);
         synchronized (pipelineLock) {
             if (schedule.mode == JobMode.PIPELINE && run.getChainRun().hasReachedRequestedStop()) {
@@ -1658,9 +1666,28 @@ public class JobRunner {
                 haserror = false;
                 wastimeout = false;
             }
+            boolean retry = haserror && schedule.mode == JobMode.PIPELINE && currun.canRetry()
+                    && !NOT_RETRYABLE.contains(Objects.toString(currun.getErrorclass(), "")) && !currun.getChainRun().isStopped();
+            if (retry) {
+                currun.setRunstate("retried");
+            }
             saveResultLog(smartdataurl, collection, storage, result, currun, haserror, wastimeout);
             if (stoppedMeanwhile) {
                 Logger.log("Job >" + jobid + "< was stopped, chained jobs are not started.");
+                return;
+            }
+            if (retry) {
+                RunRecord next = currun.retryRun();
+                Logger.log("Job >" + jobid + "< failed, retry " + next.getRetry() + " of " + next.getMaxretries()
+                        + " starts in " + next.getRetrydelaysecs() + " seconds.");
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        this.executeJob(smartdataurl, collection, storage, job, new SmartDataAccessor(smartdataurl), preJobInfo, next, JobMode.PIPELINE);
+                    } catch (RuntimeException e) {
+                        Logger.log("Could not retry job >" + jobid + "<: " + e.getLocalizedMessage());
+                        next.close();
+                    }
+                });
                 return;
             }
             final RunRecord chainParentRun = currun;

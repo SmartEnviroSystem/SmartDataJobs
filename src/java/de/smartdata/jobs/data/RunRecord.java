@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * be referenced by child runs before the log row exists.
  *
  * Vocabulary of runstate:
- * scheduled|running|finished|failed|error|timeout|stopped|skipped|replayed
+ * scheduled|running|finished|failed|error|timeout|stopped|skipped|replayed|retried
  *
  * Vocabulary of errorclass:
  * network|http_4xx|http_5xx|timeout|exec|misconfigured|dependency|internal
@@ -29,6 +29,9 @@ public class RunRecord {
     private String inputhash;
     private String errorclass;
     private int attempt = 1;
+    private int retry;
+    private int maxretries;
+    private int retrydelaysecs;
     private UUID replayofrunid;
     private String replayreason;
     private OffsetDateTime resultvaliduntil;
@@ -118,6 +121,28 @@ public class RunRecord {
         this.attempt = attempt;
     }
 
+    /** Retries of the edge that started this run, 0 on the first attempt. */
+    public int getRetry() {
+        return retry;
+    }
+
+    public int getMaxretries() {
+        return maxretries;
+    }
+
+    public int getRetrydelaysecs() {
+        return retrydelaysecs;
+    }
+
+    public void setRetryPolicy(int maxretries, int retrydelaysecs) {
+        this.maxretries = Math.max(0, maxretries);
+        this.retrydelaysecs = Math.max(0, retrydelaysecs);
+    }
+
+    public boolean canRetry() {
+        return retry < maxretries;
+    }
+
     public UUID getReplayofrunid() {
         return replayofrunid;
     }
@@ -188,6 +213,16 @@ public class RunRecord {
         next.input = input;
         next.inputhash = inputhash;
         next.inputfromrunid = inputfromrunid;
+        next.maxretries = maxretries;
+        next.retrydelaysecs = retrydelaysecs;
+        return next;
+    }
+
+    /** The next attempt after this run failed. */
+    public RunRecord retryRun() {
+        RunRecord next = nextRun();
+        next.attempt = attempt + 1;
+        next.retry = retry + 1;
         return next;
     }
 }
