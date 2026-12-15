@@ -1,7 +1,7 @@
 package de.smartdata.jobs.actions;
 
-import de.smartdata.jobs.data.SmartDataAccessor;
-import de.smartdata.jobs.data.SmartDataAccessorException;
+import de.smart.dataaccessor.SmartDataAccessor;
+import de.smart.dataaccessor.SmartDataAccessorException;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;

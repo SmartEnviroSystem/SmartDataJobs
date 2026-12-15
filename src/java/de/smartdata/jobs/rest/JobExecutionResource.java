@@ -4,8 +4,8 @@ import de.fhbielefeld.scl.rest.util.ResponseObjectBuilder;
 import de.smartdata.jobs.actions.ActionDocumentation;
 import de.smartdata.jobs.threads.JobRunner;
 import de.smartdata.jobs.threads.JobRunnerException;
-import de.smartdata.jobs.data.SmartDataAccessor;
-import de.smartdata.jobs.data.SmartDataAccessorException;
+import de.smart.dataaccessor.SmartDataAccessor;
+import de.smart.dataaccessor.SmartDataAccessorException;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
@@ -459,8 +459,8 @@ public class JobExecutionResource {
         }
         try {
             jobrunner.getStates(smartdataurl, collection, storage).forEach(rob::add);
-            rob.setStatus(Response.Status.OK);
-        } catch (SmartDataAccessorException ex) {
+        rob.setStatus(Response.Status.OK);
+        } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
             rob.addException(ex);
             rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
         }
@@ -781,6 +781,9 @@ public class JobExecutionResource {
             rob.addException(jrex);
             rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
         }
+
+        rob.add("result", "Job >" + id + "< executed once and deactivated.");
+        rob.setStatus(Response.Status.OK);
         return rob.toResponse();
     }
 
