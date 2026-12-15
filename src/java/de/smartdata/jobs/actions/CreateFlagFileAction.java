@@ -3,6 +3,7 @@ package de.smartdata.jobs.actions;
 import de.fhbielefeld.scl.logger.Logger;
 import de.fhbielefeld.scl.logger.message.Message;
 import de.fhbielefeld.scl.logger.message.MessageLevel;
+import de.smartdata.jobs.data.JobTransaction;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
@@ -11,6 +12,7 @@ import jakarta.json.bind.Jsonb;
 import jakarta.json.bind.JsonbBuilder;
 
 import java.io.IOException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -82,8 +84,15 @@ public class CreateFlagFileAction extends Action {
      * timestamps.
      */
     private void writeJsonFile(String data) throws IOException {
-        Path path = Paths.get(filePath);
+        Path path = Paths.get(filePath).toAbsolutePath();
         Path directories = path.getParent();
+        Path firstCreated = null;
+        for (Path dir = directories; dir != null && !Files.exists(dir); dir = dir.getParent()) {
+            firstCreated = dir;
+        }
+        byte[] previous = Files.exists(path) ? Files.readAllBytes(path) : null;
+        Path createdRoot = firstCreated;
+        JobTransaction.onRollback(() -> undoWrite(path, previous, createdRoot));
 
         if (directories != null) {
             Files.createDirectories(directories);
@@ -102,6 +111,28 @@ public class CreateFlagFileAction extends Action {
 
         String finalJson = jsonb.toJson(finalJsonObject);
         Files.writeString(path, finalJson, StandardCharsets.UTF_8);
+    }
+
+    /** Restores the previous file, or removes the file and the directories this run created. */
+    private static void undoWrite(Path path, byte[] previous, Path createdRoot) {
+        try {
+            if (previous != null) {
+                Files.write(path, previous);
+                return;
+            }
+            Files.deleteIfExists(path);
+            if (createdRoot != null) {
+                for (Path dir = path.getParent(); dir != null && dir.startsWith(createdRoot); dir = dir.getParent()) {
+                    try {
+                        Files.deleteIfExists(dir);
+                    } catch (DirectoryNotEmptyException ex) {
+                        break;
+                    }
+                }
+            }
+        } catch (IOException ex) {
+            Logger.addMessage(new Message("Could not undo flag file " + path + ": " + ex.getLocalizedMessage(), MessageLevel.ERROR));
+        }
     }
 
     /**
