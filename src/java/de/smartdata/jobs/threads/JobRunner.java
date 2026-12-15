@@ -1329,7 +1329,9 @@ public class JobRunner {
                     jobs.put(jobId, job);
                 }
                 JsonObject edge = job.edges().get(run.getJsonNumber("datajob_id").longValue());
-                decision = ResultReusePolicy.decide(parent, run, job.definition(), edge, now);
+                boolean ranElsewhere = parent.get("id") instanceof JsonNumber logid
+                        && acc.ranElsewhereSince(storage, collection, jobId, chainrunid, logid.longValue());
+                decision = ResultReusePolicy.decide(parent, run, job.definition(), edge, now, ranElsewhere);
             } catch (SmartDataAccessorException ex) {
                 Logger.log("Could not load reuse policy for job " + jobId + ": " + ex.getMessage());
                 decision = ResultReusePolicy.rerun("could not load the job or its chain edges");

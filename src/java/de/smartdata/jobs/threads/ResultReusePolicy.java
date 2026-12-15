@@ -24,8 +24,9 @@ public final class ResultReusePolicy {
 
     private ResultReusePolicy() {}
 
+    /** @param ranElsewhere the predecessor job ran in another run since, so its output may be overwritten */
     public static Decision decide(JsonObject parent, JsonObject successor, JsonObject job,
-                                  JsonObject edge, Instant now) {
+                                  JsonObject edge, Instant now, boolean ranElsewhere) {
         if (edge == null || !edge.getBoolean("active", false)) {
             return rerun("no unique active chain edge");
         }
@@ -43,11 +44,14 @@ public final class ResultReusePolicy {
         if (job == null) {
             return rerun("predecessor job definition is missing");
         }
-        if (!job.getBoolean("reusable", false)) {
+        if (!job.getBoolean("reusable", true)) {
             return rerun("predecessor job has reusable=false");
         }
-        if (!edge.getBoolean("reuseallowed", false)) {
+        if (!edge.getBoolean("reuseallowed", true)) {
             return rerun("chain edge has reuseallowed=false");
+        }
+        if (ranElsewhere) {
+            return rerun("predecessor job ran again in another run since");
         }
         String scope = job.getString("resultscope", "chainrun");
         String chain = parent.getString("chainrunid", null);
@@ -64,9 +68,16 @@ public final class ResultReusePolicy {
             return rerun("no verifiable deadline for TTL basis " + basis);
         }
 
-        int ttl = edge.getInt("maxageresultsecs", job.getInt("resultttlsecs", 0));
+        int ttl = job.getInt("resultttlsecs", -1);
         if (ttl == 0 || ttl < -1) {
             return rerun("TTL does not permit reuse");
+        }
+        int maxAge = edge.getInt("maxageresultsecs", -1);
+        if (maxAge == 0 || maxAge < -1) {
+            return rerun("edge does not permit reuse");
+        }
+        if (maxAge > 0) {
+            ttl = ttl == -1 ? maxAge : Math.min(ttl, maxAge);
         }
         if ("schedule".equalsIgnoreCase(basis)) {
             int period = job.getInt("repeatsecs", 0);

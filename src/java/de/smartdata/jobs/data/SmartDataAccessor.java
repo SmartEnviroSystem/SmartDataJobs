@@ -837,6 +837,28 @@ public class SmartDataAccessor {
         return runs.build();
     }
 
+    /** Whether the job has a run outside the chain run that was logged after the given log row. */
+    public boolean ranElsewhereSince(String storage, String collection, long jobid, java.util.UUID chainrunid, long logid) throws SmartDataAccessorException {
+        String sql = "SELECT 1 FROM " + qualifiedTable(storage, collection + "_log")
+                + " WHERE datajob_id = ? AND id > ? AND chainrunid IS DISTINCT FROM ?"
+                + " AND COALESCE(runstate, '') NOT IN ('skipped', 'scheduled') LIMIT 1";
+        try (Connection con = this.getConnection()) {
+            if (con == null) {
+                throw new SmartDataAccessorException("Could not check later runs: no direct database connection available.");
+            }
+            try (PreparedStatement pstmt = con.prepareStatement(sql)) {
+                pstmt.setLong(1, jobid);
+                pstmt.setLong(2, logid);
+                pstmt.setObject(3, chainrunid);
+                try (ResultSet rs = pstmt.executeQuery()) {
+                    return rs.next();
+                }
+            }
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Could not check later runs of job >" + jobid + "<: " + ex.getLocalizedMessage());
+        }
+    }
+
     /**
      * Converts the current row of a ResultSet into a JsonObject. Uses
      * getObject() plus string conversion so uuid, timestamptz and all basic
