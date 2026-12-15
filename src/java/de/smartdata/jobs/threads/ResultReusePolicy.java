@@ -19,7 +19,7 @@ public final class ResultReusePolicy {
     public record Decision(Verdict verdict, String reason, Instant validUntil,
                            UUID inputFromRunId, JsonObject preJobInfo) {}
 
-    private static final Set<String> BOUNDED = Set.of("ReadData", "CommandExecution");
+    private static final Set<String> BOUNDED = Set.of("CommandExecution");
     private static final Set<String> DURABLE = Set.of("WriteData", "Mail", "SendNotification", "DeleteData");
 
     private ResultReusePolicy() {}
@@ -60,6 +60,9 @@ public final class ResultReusePolicy {
             return rerun("result outside this replay's scope");
         }
         String action = job.getString("action", "");
+        if ("ReadData".equals(action)) {
+            return rerun("read jobs must fetch fresh data");
+        }
         if (!DURABLE.contains(action) && !BOUNDED.contains(action)) {
             return rerun("action does not support result reuse");
         }
@@ -88,7 +91,7 @@ public final class ResultReusePolicy {
         }
         Instant deadline;
         try {
-            deadline = parent.containsKey("resultvaliduntil")
+            deadline = parent.containsKey("resultvaliduntil") && !parent.isNull("resultvaliduntil")
                     ? Instant.parse(parent.getString("resultvaliduntil")) : null;
             if (ttl > 0) {
                 Instant ageLimit = Instant.parse(parent.getString("ts", "")).plusSeconds(ttl);
@@ -102,7 +105,7 @@ public final class ResultReusePolicy {
         if (deadline == null && BOUNDED.contains(action)) {
             return rerun("action requires a finite result lifetime");
         }
-        if (deadline != null && now.isAfter(deadline)) {
+        if (deadline != null && !now.isBefore(deadline)) {
             return new Decision(Verdict.RERUN, "stored result expired", deadline, null, null);
         }
 
