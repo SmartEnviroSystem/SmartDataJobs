@@ -35,6 +35,7 @@ public class DeleteDataAction extends Action {
                 .add(Json.createObjectBuilder()
                         .add("name", "collection")
                         .add("effect", "delete")
+                        .add("reversible", true)
                         .add("type", "collection")
                         .add("optional", false))
                 .add(Json.createObjectBuilder()

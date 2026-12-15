@@ -1420,6 +1420,7 @@ public class JobRunner {
         SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
         String filter = jobid == null ? null : "id,eq," + jobid;
         JsonArray jobs = acc.fetchData(storage, collection, null, filter, null, null, null, null, null, Json.createObjectBuilder());
+        JsonArray edges = acc.fetchData(storage, collection + "_edges", null, jobid == null ? null : "post_job_id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder());
         JsonArrayBuilder effects = Json.createArrayBuilder();
         for (JsonObject job : jobs.getValuesAs(JsonObject.class)) {
             JsonObjectBuilder entry = Json.createObjectBuilder()
@@ -1436,11 +1437,34 @@ public class JobRunner {
                 entry.add("error", "Job is misconfigured: at least one parameter could not be loaded.");
                 paramErrors.build().forEach(entry::add);
             } else {
-                entry.add("effects", action.getEffects(paramobj));
+                JsonArray jobEffects = action.getEffects(paramobj);
+                entry.add("effects", jobEffects);
+                JsonArray retries = retryingEdges(edges, job.getJsonNumber("id").longValue());
+                entry.add("retries", retries);
+                boolean irreversible = jobEffects.getValuesAs(JsonObject.class).stream().anyMatch(e -> "irreversible".equals(e.getString("category")));
+                if (!retries.isEmpty() && irreversible) {
+                    entry.add("warning", "Retried after a failure: its irreversible effects may happen twice.");
+                }
             }
             effects.add(entry);
         }
         return effects.build();
+    }
+
+    private static JsonArray retryingEdges(JsonArray edges, long jobid) {
+        JsonArrayBuilder retrying = Json.createArrayBuilder();
+        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
+            JsonNumber post = edge.getJsonNumber("post_job_id");
+            if (post != null && post.longValue() == jobid && edge.getInt("maxretries", 0) > 0) {
+                retrying.add(Json.createObjectBuilder()
+                        .add("edge", edge.getOrDefault("id", JsonValue.NULL))
+                        .add("pre_job_id", edge.getOrDefault("pre_job_id", JsonValue.NULL))
+                        .add("chainid", edge.getOrDefault("chainid", JsonValue.NULL))
+                        .add("maxretries", edge.getInt("maxretries"))
+                        .add("retrydelaysecs", edge.getInt("retrydelaysecs", 0)));
+            }
+        }
+        return retrying.build();
     }
 
     private Action getJobAction(JsonObject job) {

@@ -59,6 +59,7 @@ public class WriteDataAction extends AbstractNetworkAction {
                 .add(Json.createObjectBuilder()
                         .add("name", "collection")
                         .add("effect", "write")
+                        .add("reversible", true)
                         .add("type", "collection")
                         .add("description", "Target collection (when useing Smartdata).")
                         .add("optional", true))

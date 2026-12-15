@@ -67,6 +67,7 @@ public abstract class Action implements Callable<JsonObject> {
      * Side effects of a job with these params, derived from the params whose
      * description carries an "effect" (read, write, delete, mark, file, exec, send).
      * A collection param takes its storage from the param named by "storageparam", default storage.
+     * category is read, reversible (undone when the job fails) or irreversible.
      */
     public JsonArray getEffects(JsonObject params) {
         JsonArrayBuilder effects = Json.createArrayBuilder();
@@ -79,7 +80,8 @@ public abstract class Action implements Callable<JsonObject> {
             if (kind == null || !params.containsKey(name)) {
                 continue;
             }
-            JsonObjectBuilder effect = Json.createObjectBuilder().add("kind", kind).add("param", name);
+            String category = "read".equals(kind) ? "read" : param.getBoolean("reversible", false) ? "reversible" : "irreversible";
+            JsonObjectBuilder effect = Json.createObjectBuilder().add("kind", kind).add("category", category).add("param", name);
             if ("collection".equals(param.getString("type", null))) {
                 effect.add("smartdataurl", params.getOrDefault("smartdataurl", JsonValue.NULL))
                         .add("storage", params.getOrDefault(param.getString("storageparam", "storage"), Json.createValue("public")))
