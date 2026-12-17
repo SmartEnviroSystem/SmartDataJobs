@@ -4,6 +4,7 @@ import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonReader;
+import jakarta.json.JsonValue;
 import java.io.StringReader;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
@@ -44,13 +45,16 @@ public final class ResultReusePolicy {
         if (job == null) {
             return rerun("predecessor job definition is missing");
         }
-        if (!job.getBoolean("reusable", true)) {
+        Boolean reusable = flag(job, "reusable");
+        if (Boolean.FALSE.equals(reusable)) {
             return rerun("predecessor job has reusable=false");
         }
-        if (!edge.getBoolean("reuseallowed", true)) {
+        if (Boolean.FALSE.equals(flag(edge, "reuseallowed"))) {
             return rerun("chain edge has reuseallowed=false");
         }
-        if (ranElsewhere) {
+        // reusable=null derives reusability from what we know, true skips that.
+        boolean derive = reusable == null;
+        if (derive && ranElsewhere) {
             return rerun("predecessor job ran again in another run since");
         }
         String scope = job.getString("resultscope", "chainrun");
@@ -60,10 +64,10 @@ public final class ResultReusePolicy {
             return rerun("result outside this replay's scope");
         }
         String action = job.getString("action", "");
-        if ("ReadData".equals(action)) {
+        if (derive && "ReadData".equals(action)) {
             return rerun("read jobs must fetch fresh data");
         }
-        if (!DURABLE.contains(action) && !BOUNDED.contains(action)) {
+        if (derive && !DURABLE.contains(action) && !BOUNDED.contains(action)) {
             return rerun("action does not support result reuse");
         }
         String basis = job.getString("resultttlbasis", "wallclock");
@@ -102,7 +106,7 @@ public final class ResultReusePolicy {
         } catch (DateTimeParseException ex) {
             return rerun("invalid result timestamp");
         }
-        if (deadline == null && BOUNDED.contains(action)) {
+        if (derive && deadline == null && BOUNDED.contains(action)) {
             return rerun("action requires a finite result lifetime");
         }
         if (deadline != null && !now.isBefore(deadline)) {
@@ -131,6 +135,18 @@ public final class ResultReusePolicy {
         info.add("id", parent.get("datajob_id")).add("params", params).add("result", result);
         return new Decision(Verdict.REUSE, "stored result is valid", deadline,
                 UUID.fromString(parent.getString("runid")), info.build());
+    }
+
+    private static Boolean flag(JsonObject row, String name) {
+        JsonValue value = row.get(name);
+        if (value == null) {
+            return null;
+        }
+        return switch (value.getValueType()) {
+            case TRUE -> Boolean.TRUE;
+            case FALSE -> Boolean.FALSE;
+            default -> null;
+        };
     }
 
     static Decision rerun(String reason) {

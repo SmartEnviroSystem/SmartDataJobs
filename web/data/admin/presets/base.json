@@ -96,10 +96,8 @@
                                 "default": false
                             },
                             {
-                                "isNullable": false,
                                 "name": "reusable",
-                                "type": "bool",
-                                "default": true
+                                "type": "bool"
                             },
                             {
                                 "isNullable": false,
@@ -414,10 +412,8 @@
                                 "default": "always"
                             },
                             {
-                                "isNullable": false,
                                 "name": "reuseallowed",
-                                "type": "bool",
-                                "default": true
+                                "type": "bool"
                             },
                             {
                                 "name": "maxageresultsecs",
