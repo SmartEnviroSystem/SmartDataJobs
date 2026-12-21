@@ -128,6 +128,18 @@
                                 "name": "stoppable",
                                 "type": "bool",
                                 "default": true
+                            },
+                            {
+                                "isNullable": false,
+                                "name": "relativepaths",
+                                "type": "bool",
+                                "default": false
+                            },
+                            {
+                                "isNullable": false,
+                                "name": "isolatedtables",
+                                "type": "bool",
+                                "default": false
                             }
                         ]
                     }
@@ -332,6 +344,10 @@
                             {
                                 "name": "priority",
                                 "type": "int4"
+                            },
+                            {
+                                "name": "outputfolder",
+                                "type": "varchar"
                             },
                             {
                                 "isNullable": false,
