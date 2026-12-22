@@ -1,6 +1,7 @@
 package de.smartdata.jobs.rest;
 
 import de.fhbielefeld.scl.rest.util.ResponseObjectBuilder;
+import de.fhbielefeld.smartuser.annotations.SmartUserAuth;
 import de.smartdata.jobs.actions.ActionDocumentation;
 import de.smartdata.jobs.threads.JobRunner;
 import de.smartdata.jobs.threads.JobRunnerException;
@@ -10,12 +11,16 @@ import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
+import jakarta.json.JsonString;
+import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.time.format.DateTimeParseException;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
@@ -137,16 +142,58 @@ public class JobExecutionResource {
     }
 
     @GET
+    @Path("/cronMigration")
+    @SmartUserAuth
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response previewCronMigration(@QueryParam("target") String target) {
+        return cronMigration(target, null);
+    }
+
+    @POST
+    @Path("/cronMigration")
+    @SmartUserAuth
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response applyCronMigration(@QueryParam("target") String target, JsonObject plan) {
+        if (plan == null || !(plan.get("anchor") instanceof JsonString)) {
+            return cronError(Response.Status.BAD_REQUEST, "Bitte zuerst die Migrationsvorschau laden.");
+        }
+        return cronMigration(target, plan);
+    }
+
+    private Response cronMigration(String target, JsonObject plan) {
+        if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
+            return cronError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
+        }
+        try {
+            return Response.ok(jobrunner.migrateCronTimers("/" + target, plan))
+                    .header("Cache-Control", "no-store").build();
+        } catch (DateTimeParseException ex) {
+            return cronError(Response.Status.BAD_REQUEST, "Ungültiger Zeitpunkt. Bitte die Vorschau neu laden.");
+        } catch (IllegalStateException ex) {
+            return cronError(Response.Status.CONFLICT, ex.getMessage());
+        } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
+            return cronError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
+        }
+    }
+
+    private static Response cronError(Response.Status status, String message) {
+        return Response.status(status).entity(Json.createObjectBuilder().add("error", message).build()).build();
+    }
+
+    @GET
     @Path("/startAll")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startAll",
-            description = "Starts all defined jobs.")
+            description = "Creates the missing pipelines and schedules the timers of all pipelines. "
+                    + "A timer fires by timercron between timerstart and timerstop, or once at timerstart without timercron. "
+                    + "Jobs have no timers; a job runs by hand or as a step of a pipeline.")
     @APIResponse(
             responseCode = "200",
-            description = "Jobs started",
+            description = "Pipeline timers scheduled",
             content = @Content(
                     mediaType = "application/json",
-                    example = "{\"jobs\" : [{\"id\" :  1, \"name\" : \"job1\"}]}"
+                    example = "{\"pipelines\" : [{\"id\" : 1, \"name\" : \"pipeline1\", \"state\" : \"scheduled\", \"nextexecution\" : \"2026-12-08T11:20+01:00\"}]}"
             ))
     @APIResponse(
             responseCode = "500",
@@ -172,8 +219,7 @@ public class JobExecutionResource {
             storage = "public";
         }
         try {
-            JsonArray jobsinfos = jobrunner.startAll(smartdataurl, collection, storage);
-            rob.add("jobs", jobsinfos);
+            rob.add("pipelines", jobrunner.startAll(smartdataurl, collection, storage));
             rob.setStatus(Response.Status.OK);
         } catch (JobRunnerException jrex) {
             rob.addException(jrex);
@@ -186,7 +232,7 @@ public class JobExecutionResource {
     @Path("/start")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "start one job",
-            description = "Starts the job with the given id.")
+            description = "Runs the active job with the given id once now.")
     @APIResponse(
             responseCode = "200",
             description = "Job started",
@@ -754,7 +800,7 @@ public class JobExecutionResource {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startOnce",
             description = "Runs the job with the given id once now, whether it is active or not. "
-            + "A waiting timer keeps its schedule. The job definition stays unchanged.")
+            + "The job definition stays unchanged.")
     @APIResponse(
             responseCode = "200",
             description = "One execution accepted",

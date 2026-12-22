@@ -7,6 +7,8 @@ import jakarta.json.JsonReader;
 import jakarta.json.JsonValue;
 import java.io.StringReader;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
 import java.time.format.DateTimeParseException;
 import java.util.Locale;
 import java.util.Set;
@@ -56,7 +58,7 @@ public final class ResultReusePolicy {
 
     /** @param ranElsewhere the predecessor job ran in another run since, so its output may be overwritten */
     public static Decision decide(JsonObject parent, JsonObject successor, JsonObject job,
-                                  JsonObject edge, Instant now, boolean ranElsewhere) {
+                                  JsonObject edge, PipelineTimer timer, Instant now, boolean ranElsewhere) {
         if (edge == null || !edge.getBoolean("active", false)) {
             return rerun("no unique active chain edge");
         }
@@ -117,22 +119,23 @@ public final class ResultReusePolicy {
         if (maxAge > 0) {
             ttl = ttl == -1 ? maxAge : Math.min(ttl, maxAge);
         }
-        if ("schedule".equalsIgnoreCase(basis)) {
-            int period = job.getInt("repeatsecs", 0);
-            if (period <= 0) {
-                return rerun("no repeat interval for schedule-based validity");
-            }
-            ttl = ttl == -1 ? period : Math.min(ttl, period);
+        boolean schedule = "schedule".equalsIgnoreCase(basis);
+        if (schedule && timer == null) {
+            return rerun("no pipeline timer for schedule-based validity");
         }
         Instant deadline;
         try {
             deadline = parent.containsKey("resultvaliduntil") && !parent.isNull("resultvaliduntil")
                     ? Instant.parse(parent.getString("resultvaliduntil")) : null;
             if (ttl > 0) {
-                Instant ageLimit = Instant.parse(parent.getString("ts", "")).plusSeconds(ttl);
-                if (deadline == null || ageLimit.isBefore(deadline)) {
-                    deadline = ageLimit;
+                deadline = earlier(deadline, Instant.parse(parent.getString("ts", "")).plusSeconds(ttl));
+            }
+            if (schedule) {
+                ZonedDateTime next = timer.next(Instant.parse(parent.getString("ts", "")).atZone(ZoneId.systemDefault()));
+                if (next == null) {
+                    return rerun("the pipeline timer does not fire again");
                 }
+                deadline = earlier(deadline, next.toInstant());
             }
         } catch (DateTimeParseException ex) {
             return rerun("invalid result timestamp");
@@ -174,6 +177,10 @@ public final class ResultReusePolicy {
             case FALSE -> Boolean.FALSE;
             default -> null;
         };
+    }
+
+    private static Instant earlier(Instant deadline, Instant limit) {
+        return deadline == null || limit.isBefore(deadline) ? limit : deadline;
     }
 
     static Decision rerun(String reason) {

@@ -231,7 +231,6 @@ public class RunRecord {
             chainRun.closed();
         }
     }
-
     /** A new run with the same lineage and input. */
     public RunRecord nextRun() {
         RunRecord next = chainRun.add(UUID.randomUUID(), jobid);
