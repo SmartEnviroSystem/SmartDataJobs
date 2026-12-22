@@ -13,6 +13,8 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.StringReader;
+import java.nio.file.InvalidPathException;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map.Entry;
@@ -38,6 +40,7 @@ public class CommandExecutionAction extends Action {
 
         JsonObjectBuilder p1 = Json.createObjectBuilder();
         p1.add("name", "command");
+        p1.add("effect", "exec");
         p1.add("type", "string");
         p1.add("description", "Command line command (e.g. sh or powershell call)");
         p1.add("optional", false);
@@ -64,14 +67,27 @@ public class CommandExecutionAction extends Action {
     public JsonObject call() {
         JsonObjectBuilder result = Json.createObjectBuilder();
 
+        boolean relativeOnly = isRelativePaths();
+        Path stagingDir = relativeOnly ? getStagingDir() : null;
+        if (relativeOnly && stagingDir == null) {
+            result.add("state", "failed");
+            result.add("statemsg", "Job has relativepaths=true, but no staging directory is available.");
+            return result.build();
+        }
+
         List<String> commandWithArgs = new ArrayList<>();
         commandWithArgs.add(this.params.getString("command"));
         for (Entry<String, JsonValue> curEntry : this.params.entrySet()) {
             // Add parameters
             if (curEntry.getKey().equalsIgnoreCase("parameter")) {
                 String val = curEntry.getValue().toString().replaceAll("\"", "");
-                // Check absolute paths
-                if (val.startsWith("/")) {
+                if (relativeOnly) {
+                    if (isUnsafePathArg(val)) {
+                        result.add("state", "failed");
+                        result.add("statemsg", "Job has relativepaths=true, absolute or parent-traversing path parameter is not allowed: " + val);
+                        return result.build();
+                    }
+                } else if (val.startsWith("/")) {
                     File file = new File(val);
                     if (file.exists()) {
                         // Parameter ist ein existierender Pfad, in absoluten Pfad umwandeln
@@ -84,6 +100,10 @@ public class CommandExecutionAction extends Action {
         }
         result.add("cmdstr", String.join(";", commandWithArgs));
         ProcessBuilder processBuilder = new ProcessBuilder(commandWithArgs);
+        if (stagingDir != null) {
+            processBuilder.directory(stagingDir.toFile());
+            result.add("stagingDir", stagingDir.toString());
+        }
         processBuilder.redirectErrorStream(true); // Standard- und Fehlerausgabe zusammenführen
 
         try {
@@ -161,6 +181,29 @@ public class CommandExecutionAction extends Action {
             result.add("statemsg", msg);
         }
         return result.build();
+    }
+
+    private static boolean isUnsafePathArg(String val) {
+        if (val == null || val.isBlank()) {
+            return false;
+        }
+        if (val.startsWith("/") || val.startsWith("\\")) {
+            return true;
+        }
+        try {
+            Path p = Path.of(val);
+            if (p.isAbsolute()) {
+                return true;
+            }
+            for (Path part : p) {
+                if ("..".equals(part.toString())) {
+                    return true;
+                }
+            }
+        } catch (InvalidPathException ignored) {
+            // Not a filesystem path (e.g. regex or flag value)
+        }
+        return false;
     }
 
     /**

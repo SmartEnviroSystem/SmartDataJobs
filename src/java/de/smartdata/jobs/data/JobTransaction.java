@@ -5,6 +5,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import javax.sql.DataSource;
@@ -19,6 +21,7 @@ public final class JobTransaction {
     private static final ThreadLocal<JobTransaction> CURRENT = new ThreadLocal<>();
 
     private final Map<String, Connection> connections = new LinkedHashMap<>();
+    private final Deque<Runnable> undo = new ArrayDeque<>();
     private boolean ended;
 
     private JobTransaction() {
@@ -32,6 +35,14 @@ public final class JobTransaction {
         JobTransaction tx = new JobTransaction();
         CURRENT.set(tx);
         return tx;
+    }
+
+    /** Registers a step that reverses a change outside the database when the job fails. */
+    public static void onRollback(Runnable step) {
+        JobTransaction tx = CURRENT.get();
+        if (tx != null && !tx.ended) {
+            tx.undo.push(step);
+        }
     }
 
     static Connection connection(String jndi, DataSource ds) throws SQLException {
@@ -95,6 +106,15 @@ public final class JobTransaction {
                 }
             } finally {
                 release(con, completed);
+            }
+        }
+        if (!commit || error != null) {
+            while (!undo.isEmpty()) {
+                try {
+                    undo.pop().run();
+                } catch (RuntimeException ex) {
+                    Logger.log("Could not undo a change of the failed job: " + ex.getLocalizedMessage());
+                }
             }
         }
         return error;

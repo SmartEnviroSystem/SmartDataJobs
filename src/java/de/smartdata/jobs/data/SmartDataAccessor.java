@@ -565,8 +565,12 @@ public class SmartDataAccessor {
         }
     }
 
-    private static String qualifiedTable(String storage, String collection) {
-        return "\"" + storage.replace("\"", "\"\"") + "\".\"" + collection.replace("\"", "\"\"") + "\"";
+    static String qualifiedTable(String storage, String collection) {
+        return quoteIdentifier(storage) + "." + quoteIdentifier(collection);
+    }
+
+    static String quoteIdentifier(String identifier) {
+        return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
     /** Sets up the tables of an old installation in the caller's migration transaction. */
@@ -837,6 +841,28 @@ public class SmartDataAccessor {
         return runs.build();
     }
 
+    /** Whether the job has a run outside the chain run that was logged after the given log row. */
+    public boolean ranElsewhereSince(String storage, String collection, long jobid, java.util.UUID chainrunid, long logid) throws SmartDataAccessorException {
+        String sql = "SELECT 1 FROM " + qualifiedTable(storage, collection + "_log")
+                + " WHERE datajob_id = ? AND id > ? AND chainrunid IS DISTINCT FROM ?"
+                + " AND COALESCE(runstate, '') NOT IN ('skipped', 'scheduled') LIMIT 1";
+        try (Connection con = this.getConnection()) {
+            if (con == null) {
+                throw new SmartDataAccessorException("Could not check later runs: no direct database connection available.");
+            }
+            try (PreparedStatement pstmt = con.prepareStatement(sql)) {
+                pstmt.setLong(1, jobid);
+                pstmt.setLong(2, logid);
+                pstmt.setObject(3, chainrunid);
+                try (ResultSet rs = pstmt.executeQuery()) {
+                    return rs.next();
+                }
+            }
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Could not check later runs of job >" + jobid + "<: " + ex.getLocalizedMessage());
+        }
+    }
+
     /**
      * Converts the current row of a ResultSet into a JsonObject. Uses
      * getObject() plus string conversion so uuid, timestamptz and all basic
@@ -955,7 +981,7 @@ public class SmartDataAccessor {
                         placeholderJoiner.add("?");
                     }
                 }
-                String sql = "INSERT INTO " + storage + "." + collection + " (" + columnJoiner + ") VALUES (" + placeholderJoiner + ")";
+                String sql = "INSERT INTO " + qualifiedTable(storage, collection) + " (" + columnJoiner + ") VALUES (" + placeholderJoiner + ")";
                 PreparedStatement stmt = con.prepareStatement(sql);
 //                System.out.println("TEST sql: " + sql);
 
@@ -1024,6 +1050,93 @@ public class SmartDataAccessor {
             result.add("storeMethod", "SmartDataAccessor/REST-API connection");
             // Use SmartData REST-API if no local connection is available
             throw new UnsupportedOperationException("save data over SmartData REST-API is currently not implemented.");
+        }
+    }
+
+    /**
+     * Ensures the isolated table exists in {@code storage} within the current transaction.
+     * Copies the schema of {@code baseCollection} when it exists, otherwise creates a flat table
+     * inferred from {@code sampleData}.
+     */
+    public void ensureIsolatedTable(String storage, String baseCollection, String isolatedCollection, JsonValue sampleData)
+            throws SmartDataAccessorException {
+        Connection con = this.getConnection();
+        if (con == null) {
+            throw new SmartDataAccessorException("Isolated tables require a direct JDBC database connection.");
+        }
+        try {
+            String target = qualifiedTable(storage, isolatedCollection);
+            try (PreparedStatement check = con.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+                check.setString(1, target);
+                try (ResultSet rs = check.executeQuery()) {
+                    if (rs.next() && rs.getBoolean(1)) {
+                        return;
+                    }
+                }
+            }
+
+            boolean baseExists = false;
+            if (baseCollection != null && !baseCollection.isBlank()) {
+                try (PreparedStatement check = con.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+                    check.setString(1, qualifiedTable(storage, baseCollection));
+                    try (ResultSet rs = check.executeQuery()) {
+                        baseExists = rs.next() && rs.getBoolean(1);
+                    }
+                }
+            }
+
+            if (baseExists) {
+                String ddl = "CREATE TABLE IF NOT EXISTS " + target
+                        + " (LIKE " + qualifiedTable(storage, baseCollection)
+                        + " INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)";
+                try (var stmt = con.createStatement()) {
+                    stmt.execute(ddl);
+                }
+                return;
+            }
+
+            JsonArray rows;
+            if (sampleData instanceof JsonObject obj) {
+                rows = Json.createArrayBuilder().add(obj).build();
+            } else if (sampleData instanceof JsonArray arr) {
+                rows = arr;
+            } else {
+                throw new SmartDataAccessorException("Cannot create isolated table >" + isolatedCollection + "< without a base table or JSON object payload.");
+            }
+            Map<String, String> types = new LinkedHashMap<>();
+            for (JsonValue item : rows) {
+                if (item instanceof JsonObject row) {
+                    row.forEach((key, value) -> {
+                        String type = switch (value.getValueType()) {
+                            case NUMBER -> "numeric";
+                            case STRING -> "text";
+                            case TRUE, FALSE -> "boolean";
+                            case NULL -> "";
+                            default -> "jsonb";
+                        };
+                        types.merge(key, type, (a, b) -> a.isEmpty() ? b : b.isEmpty() || a.equals(b) ? a : "text");
+                    });
+                }
+            }
+            StringJoiner defs = new StringJoiner(", ");
+            if (!types.containsKey("id")) {
+                defs.add("\"id\" bigserial PRIMARY KEY");
+            }
+            for (var entry : types.entrySet()) {
+                String col = "\"" + entry.getKey().replace("\"", "\"\"") + "\"";
+                defs.add(col + " " + (entry.getValue().isEmpty() ? "text" : entry.getValue()));
+            }
+            try (var stmt = con.createStatement()) {
+                stmt.execute("CREATE TABLE IF NOT EXISTS " + target + " (" + defs + ")");
+            }
+        } catch (SQLException ex) {
+            throw new SmartDataAccessorException("Could not create isolated table >" + isolatedCollection + "<: " + ex.getMessage());
+        } finally {
+            try {
+                con.close();
+            } catch (SQLException ex) {
+                throw new SmartDataAccessorException("Connection could not be closed: " + ex.getMessage());
+            }
         }
     }
 

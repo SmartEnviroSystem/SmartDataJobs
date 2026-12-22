@@ -3,6 +3,7 @@ package de.smartdata.jobs.actions;
 import de.fhbielefeld.scl.logger.Logger;
 import de.fhbielefeld.scl.logger.message.Message;
 import de.fhbielefeld.scl.logger.message.MessageLevel;
+import de.smartdata.jobs.data.JobTransaction;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
@@ -11,6 +12,7 @@ import jakarta.json.bind.Jsonb;
 import jakarta.json.bind.JsonbBuilder;
 
 import java.io.IOException;
+import java.nio.file.DirectoryNotEmptyException;
 import java.net.NetworkInterface;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -34,6 +36,8 @@ public class CreateFlagFileAction extends Action {
         return Json.createArrayBuilder()
                 .add(Json.createObjectBuilder()
                         .add("name", "file_path")
+                        .add("effect", "file")
+                        .add("reversible", true)
                         .add("type", "string")
                         .add("description", "Path where the flag file should be created")
                         .add("optional", false))
@@ -53,24 +57,33 @@ public class CreateFlagFileAction extends Action {
         JsonObjectBuilder result = Json.createObjectBuilder();
 
         try {
-            String measurementId = generateMeasurementId();
+            Path targetPath = isRelativePaths()
+                    ? resolveStagedPath(filePath)
+                    : Paths.get(filePath).toAbsolutePath();
+            String measurementId = generateMeasurementId(targetPath);
             System.out.print("1");
-            writeJsonFile(measurementId);
+            writeJsonFile(targetPath, measurementId);
             System.out.print("11");
 
-            return result
+            result
                     .add("status", 200)
+                    .add("state", "finished")
                     .add("message", "Flag file created successfully")
                     .add("measurementProcessId", measurementId)
                     //TEST 
                     .add("finish", true)
-                    .add("file_Path", filePath)
-                    .build();
+                    .add("file_Path", filePath);
+            if (isRelativePaths() && getStagingDir() != null) {
+                result.add("stagingDir", getStagingDir().toString());
+            }
+            return result.build();
 
         } catch (IOException e) {
             Logger.addMessage(new Message("Error creating flag file: " + e.getLocalizedMessage(), MessageLevel.ERROR));
             return result
                     .add("status", 500)
+                    .add("state", "failed")
+                    .add("statemsg", "Error creating flag file: " + e.getMessage())
                     .add("message", "Error creating flag file: " + e.getMessage())
                     .build();
         }
@@ -80,9 +93,15 @@ public class CreateFlagFileAction extends Action {
      * Creates or overwrites the JSON file with the measurement ID and
      * timestamps.
      */
-    private void writeJsonFile(String data) throws IOException {
-        Path path = Paths.get(filePath);
+    private void writeJsonFile(Path path, String data) throws IOException {
         Path directories = path.getParent();
+        Path firstCreated = null;
+        for (Path dir = directories; dir != null && !Files.exists(dir); dir = dir.getParent()) {
+            firstCreated = dir;
+        }
+        byte[] previous = Files.exists(path) ? Files.readAllBytes(path) : null;
+        Path createdRoot = firstCreated;
+        JobTransaction.onRollback(() -> undoWrite(path, previous, createdRoot));
 
         if (directories != null) {
             Files.createDirectories(directories);
@@ -103,16 +122,38 @@ public class CreateFlagFileAction extends Action {
         Files.writeString(path, finalJson, StandardCharsets.UTF_8);
     }
 
+    /** Restores the previous file, or removes the file and the directories this run created. */
+    private static void undoWrite(Path path, byte[] previous, Path createdRoot) {
+        try {
+            if (previous != null) {
+                Files.write(path, previous);
+                return;
+            }
+            Files.deleteIfExists(path);
+            if (createdRoot != null) {
+                for (Path dir = path.getParent(); dir != null && dir.startsWith(createdRoot); dir = dir.getParent()) {
+                    try {
+                        Files.deleteIfExists(dir);
+                    } catch (DirectoryNotEmptyException ex) {
+                        break;
+                    }
+                }
+            }
+        } catch (IOException ex) {
+            Logger.addMessage(new Message("Could not undo flag file " + path + ": " + ex.getLocalizedMessage(), MessageLevel.ERROR));
+        }
+    }
+
     /**
      * Generates a new measurement ID in the format MAC_DATE_COUNTER (e.g.
      * 00a0c9_20251201_001). If measurements already exist for today, the
      * counter is incremented.
      */
-    private String generateMeasurementId() throws IOException {
+    private String generateMeasurementId(Path path) throws IOException {
         LocalDate today = LocalDate.now(ZONE);
         int newNumber = 1;
 
-        Optional<String> lastIdOpt = readLastMeasurementId();
+        Optional<String> lastIdOpt = readLastMeasurementId(path);
         if (lastIdOpt.isPresent()) {
             String lastId = lastIdOpt.get();
             String[] parts = lastId.split("_");
@@ -168,8 +209,7 @@ public class CreateFlagFileAction extends Action {
     /**
      * Reads the measurement ID from the existing JSON file, if it exists.
      */
-    private Optional<String> readLastMeasurementId() {
-        Path path = Paths.get(filePath);
+    private Optional<String> readLastMeasurementId(Path path) {
         if (!Files.exists(path)) {
             return Optional.empty();
         }
