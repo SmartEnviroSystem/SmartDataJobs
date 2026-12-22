@@ -19,7 +19,9 @@ import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonString;
 import jakarta.json.JsonReader;
 import jakarta.json.JsonValue;
+import java.io.IOException;
 import java.io.StringReader;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -88,6 +90,9 @@ public class JobRunner {
     }
 
     private enum JobMode { TIMED, ONCE, PIPELINE }
+
+    /** Failures a retry cannot fix. */
+    private static final Set<String> NOT_RETRYABLE = Set.of("misconfigured", "http_4xx");
 
     private static class JobSchedules {
         final List<Schedule> entries = new ArrayList<>();
@@ -357,6 +362,19 @@ public class JobRunner {
                 }
             }
 
+            runRecord.setRelativePaths(job.getBoolean("relativepaths", false));
+            runRecord.setIsolatedTables(job.getBoolean("isolatedtables", false));
+            if (runRecord.isRelativePaths() && runRecord.getChainRun().getOutputFolder() == null) {
+                returnJson.add("state", "failed");
+                returnJson.add("statemsg", "Job has relativepaths=true, but no pipeline outputfolder is configured.");
+                runRecord.setRunstate("failed");
+                runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
+                JsonObject result = returnJson.build();
+                saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
+                return result;
+            }
+
             // Get jobs action
             final Action jobsaction = getJobAction(job);
 
@@ -366,6 +384,7 @@ public class JobRunner {
                 returnJson.add("statemsg", "There is no action with name >" + job.getString("action", "") + "< implemented.");
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
                 JsonObject result = returnJson.build();
                 saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
@@ -385,6 +404,7 @@ public class JobRunner {
                 returnJson.add("statemsg", "Job is misconfigured: at least one parameter could not be loaded (see paramError).");
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
                 JsonObject result = returnJson.build();
                 saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
@@ -398,6 +418,7 @@ public class JobRunner {
                 returnJson.add("statemsg", "Missconfigured action >" + job.getString("action") + "< Action reported: " + acex.getLocalizedMessage());
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
                 JsonObject result = returnJson.build();
                 saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
@@ -429,7 +450,7 @@ public class JobRunner {
                     : null;
 
             long repeatsecs = timed ? job.getInt("repeatsecs", 0) : 0;
-            long delay = timed ? this.calculateDelay(start, repeatsecs) : 0;
+            long delay = timed ? this.calculateDelay(start, repeatsecs) : runRecord.getRetry() > 0 ? runRecord.getRetrydelaysecs() : 0;
 
             if (delay < 0) {
                 returnJson.add("state", "skipped");
@@ -468,7 +489,7 @@ public class JobRunner {
                 }
                 Runnable task = () -> {
                     synchronized (group.executionLock) {
-                        runJobAsync(jobsaction, smartdataurl, collection, storage, job, jobid, end, jobparamobj, runRecord, schedule);
+                        runJobAsync(jobsaction, smartdataurl, collection, storage, job, jobid, end, jobparamobj, preJobInfo, runRecord, schedule);
                     }
                 };
                 if (repeatsecs == 0) {
@@ -514,8 +535,9 @@ public class JobRunner {
             if (!this.isActive(smartdataurl, collection, storage, startjob)) {
                 throw new IllegalStateException("The start job >" + startjob + "< of pipeline >" + chainid + "< is inactive.");
             }
+            String outputFolder = pipeline.getString("outputfolder", null);
             PipelineRun run = new PipelineRun(smartdataurl, collection, storage, chainid, startjob,
-                    this.pipelineJobs(acc, storage, collection, pipeline), new ChainRun(chainid));
+                    this.pipelineJobs(acc, storage, collection, pipeline), new ChainRun(chainid, outputFolder));
             JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
             JsonArrayBuilder waitingfor = Json.createArrayBuilder();
             boolean waits = false;
@@ -569,6 +591,16 @@ public class JobRunner {
             if (!activePipelineRuns.remove(run)) {
                 return;
             }
+        }
+        if (!run.chainRun().isFailed() && !run.chainRun().isStopped()) {
+            try {
+                run.chainRun().commitStagedFiles();
+            } catch (IOException ex) {
+                Logger.log("Could not move staged files for pipeline run >" + run.chainRun().getChainrunid()
+                        + "< to outputfolder: " + ex.getLocalizedMessage());
+            }
+        } else {
+            run.chainRun().cleanupStaging();
         }
         Logger.log("Pipeline run >" + run.chainRun().getChainrunid() + "< of pipeline >" + run.chainid() + "< is done.");
         this.startWaitingPipelineRuns();
@@ -980,6 +1012,9 @@ public class JobRunner {
 
             RunRecord successorRun = parentrun.getChainRun().newRun(parentrun, post_job_id);
             successorRun.setAttempt(this.countAttempts(smartdataurl, collection, storage, post_job_id, parentrun.getChainrunid()) + 1);
+            if (chainEdge != null) {
+                successorRun.setRetryPolicy(chainEdge.getInt("maxretries", 0), chainEdge.getInt("retrydelaysecs", 0));
+            }
 
             JsonObject preJobInfo = jobinfo;
             if (chainEdge != null && !chainEdge.getBoolean("propagateinput", true)) {
@@ -1300,7 +1335,7 @@ public class JobRunner {
             }
             int step = run.getInt("step", 0);
             String state = run.getString("runstate", "");
-            boolean unfinished = !"finished".equals(state) && !"replayed".equals(state);
+            boolean unfinished = !Set.of("finished", "replayed", "retried").contains(state);
             if (!rerun.contains(id) && !id.equals(resumePoint.toString()) && !(i >= resumeIndex && unfinished)) {
                 continue;
             }
@@ -1323,7 +1358,9 @@ public class JobRunner {
                     jobs.put(jobId, job);
                 }
                 JsonObject edge = job.edges().get(run.getJsonNumber("datajob_id").longValue());
-                decision = ResultReusePolicy.decide(parent, run, job.definition(), edge, now);
+                boolean ranElsewhere = parent.get("id") instanceof JsonNumber logid
+                        && acc.ranElsewhereSince(storage, collection, jobId, chainrunid, logid.longValue());
+                decision = ResultReusePolicy.decide(parent, run, job.definition(), edge, now, ranElsewhere);
             } catch (SmartDataAccessorException ex) {
                 Logger.log("Could not load reuse policy for job " + jobId + ": " + ex.getMessage());
                 decision = ResultReusePolicy.rerun("could not load the job or its chain edges");
@@ -1356,6 +1393,8 @@ public class JobRunner {
                 action = "re-execute";
             } else if (reused.contains(id)) {
                 action = "reuse";
+            } else if ("retried".equals(runstate)) {
+                planStep.add("reason", "a later attempt replaced this run");
             } else if (i > resumeIndex && ("finished".equals(runstate) || "replayed".equals(runstate))) {
                 planStep.add("reason", "already completed; rerunning this step requires force");
             } else if (i < resumeIndex && !"finished".equals(runstate) && !"replayed".equals(runstate)) {
@@ -1405,6 +1444,75 @@ public class JobRunner {
             }
         }
         return new ReplayJob(jobs.isEmpty() ? null : jobs.getJsonObject(0), outgoing);
+    }
+
+    /** Declared side effects of every job, or of one job when jobid is given. */
+    public JsonArray getEffects(String smartdataurl, String collection, String storage, Long jobid) throws SmartDataAccessorException {
+        SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+        String filter = jobid == null ? null : "id,eq," + jobid;
+        JsonArray jobs = acc.fetchData(storage, collection, null, filter, null, null, null, null, null, Json.createObjectBuilder());
+        JsonArray edges = acc.fetchData(storage, collection + "_edges", null, jobid == null ? null : "post_job_id,eq," + jobid, null, null, null, null, null, Json.createObjectBuilder());
+        JsonArrayBuilder effects = Json.createArrayBuilder();
+        for (JsonObject job : jobs.getValuesAs(JsonObject.class)) {
+            JsonObjectBuilder entry = Json.createObjectBuilder()
+                    .add("id", job.get("id"))
+                    .add("name", job.getOrDefault("name", JsonValue.NULL))
+                    .add("action", job.getOrDefault("action", JsonValue.NULL));
+            Action action = getJobAction(job);
+            JsonArray params = acc.fetchData(storage, collection + "_params", null, "datajob_id,eq," + job.getInt("id"), null, null, null, null, null, Json.createObjectBuilder());
+            JsonObjectBuilder paramErrors = Json.createObjectBuilder();
+            JsonObject paramobj = loadJobParams(params, paramErrors);
+            if (action == null) {
+                entry.add("error", "There is no action with name >" + job.getString("action", "") + "< implemented.");
+            } else if (paramobj == null) {
+                entry.add("error", "Job is misconfigured: at least one parameter could not be loaded.");
+                paramErrors.build().forEach(entry::add);
+            } else {
+                JsonArray jobEffects = action.getEffects(paramobj, job);
+                entry.add("effects", jobEffects);
+                entry.add("isolatedtables", job.getBoolean("isolatedtables", false));
+                entry.add("relativepaths", job.getBoolean("relativepaths", false));
+                boolean breaking = jobEffects.getValuesAs(JsonObject.class).stream()
+                        .anyMatch(e -> e.getBoolean("breaking", false));
+                entry.add("breaking", breaking);
+                Boolean reusableFlag = ResultReusePolicy.flag(job, "reusable");
+                if (reusableFlag != null) {
+                    entry.add("reusable", reusableFlag);
+                    entry.add("reusableSource", "explicit");
+                } else {
+                    String blockReason = ResultReusePolicy.deriveReuseBlockReason(job, paramobj);
+                    entry.add("reusable", blockReason == null);
+                    entry.add("reusableSource", "derived");
+                    if (blockReason != null) {
+                        entry.add("reusableReason", blockReason);
+                    }
+                }
+                JsonArray retries = retryingEdges(edges, job.getJsonNumber("id").longValue());
+                entry.add("retries", retries);
+                boolean irreversible = jobEffects.getValuesAs(JsonObject.class).stream().anyMatch(e -> "irreversible".equals(e.getString("category")));
+                if (!retries.isEmpty() && irreversible) {
+                    entry.add("warning", "Retried after a failure: its irreversible effects may happen twice.");
+                }
+            }
+            effects.add(entry);
+        }
+        return effects.build();
+    }
+
+    private static JsonArray retryingEdges(JsonArray edges, long jobid) {
+        JsonArrayBuilder retrying = Json.createArrayBuilder();
+        for (JsonObject edge : edges.getValuesAs(JsonObject.class)) {
+            JsonNumber post = edge.getJsonNumber("post_job_id");
+            if (post != null && post.longValue() == jobid && edge.getInt("maxretries", 0) > 0) {
+                retrying.add(Json.createObjectBuilder()
+                        .add("edge", edge.getOrDefault("id", JsonValue.NULL))
+                        .add("pre_job_id", edge.getOrDefault("pre_job_id", JsonValue.NULL))
+                        .add("chainid", edge.getOrDefault("chainid", JsonValue.NULL))
+                        .add("maxretries", edge.getInt("maxretries"))
+                        .add("retrydelaysecs", edge.getInt("retrydelaysecs", 0)));
+            }
+        }
+        return retrying.build();
     }
 
     private Action getJobAction(JsonObject job) {
@@ -1515,7 +1623,7 @@ public class JobRunner {
      * Executes the action asynchronously, writes the run log with the full
      * run bookkeeping and continues the chain with run lineage.
      */
-    private void runJobAsync(Action jobsaction, String smartdataurl, String collection, String storage, JsonObject job, long jobid, LocalDateTime stop, JsonObject params, RunRecord run, Schedule schedule) {
+    private void runJobAsync(Action jobsaction, String smartdataurl, String collection, String storage, JsonObject job, long jobid, LocalDateTime stop, JsonObject params, JsonObject preJobInfo, RunRecord run, Schedule schedule) {
         JobKey jobCode = new JobKey(smartdataurl, collection, storage, jobid);
         synchronized (pipelineLock) {
             if (schedule.mode == JobMode.PIPELINE && run.getChainRun().hasReachedRequestedStop()) {
@@ -1539,11 +1647,14 @@ public class JobRunner {
         } else if (run != null && run.getParentrunid() != null) {
             currun = run.nextRun();
         } else {
-            currun = new ChainRun(run != null ? run.getChainid() : null).newRootRun(jobid);
+            currun = new ChainRun(run != null ? run.getChainid() : null,
+                    run != null ? run.getChainRun().getOutputFolder() : null).newRootRun(jobid);
             if (run != null) {
                 currun.setInput(run.getInput());
                 currun.setInputhash(run.getInputhash());
                 currun.setAttempt(run.getAttempt());
+                currun.setRelativePaths(run.isRelativePaths());
+                currun.setIsolatedTables(run.isIsolatedTables());
             }
         }
         schedule.current = currun;
@@ -1572,6 +1683,11 @@ public class JobRunner {
             JsonObject result;
             JobTransaction tx = JobTransaction.begin();
             try {
+                if (currun.isRelativePaths()) {
+                    Path stageDir = currun.getChainRun().prepareStageDir(currun);
+                    currun.setStagingDir(stageDir);
+                    JobTransaction.onRollback(() -> ChainRun.deleteRecursively(stageDir));
+                }
                 jobsaction.setRun(currun);
                 result = jobsaction.call();
             } catch (Exception actionEx) {
@@ -1582,9 +1698,12 @@ public class JobRunner {
                         .add("error", actionEx.getClass().getSimpleName() + " occured: " + JSONFormatter.escapeForJson(actionEx.getLocalizedMessage()))
                         .build();
             }
-            String txError = tx.end(!RunOutcome.from(result).isError());
+            boolean actionOk = !RunOutcome.from(result).isError();
+            String txError = tx.end(actionOk);
             if (txError != null) {
                 result = Json.createObjectBuilder(result).add("state", "failed").add("statemsg", txError).build();
+            } else if (actionOk && currun.getStagingDir() != null) {
+                currun.getChainRun().recordCommittedStageDir(currun.getStagingDir());
             }
             currun.setDurationms(System.currentTimeMillis() - startTime);
 
@@ -1630,9 +1749,30 @@ public class JobRunner {
                 haserror = false;
                 wastimeout = false;
             }
+            boolean retry = haserror && schedule.mode == JobMode.PIPELINE && currun.canRetry()
+                    && !NOT_RETRYABLE.contains(Objects.toString(currun.getErrorclass(), "")) && !currun.getChainRun().isStopped();
+            if (retry) {
+                currun.setRunstate("retried");
+            } else if (haserror) {
+                currun.getChainRun().markFailed();
+            }
             saveResultLog(smartdataurl, collection, storage, result, currun, haserror, wastimeout);
             if (stoppedMeanwhile) {
                 Logger.log("Job >" + jobid + "< was stopped, chained jobs are not started.");
+                return;
+            }
+            if (retry) {
+                RunRecord next = currun.retryRun();
+                Logger.log("Job >" + jobid + "< failed, retry " + next.getRetry() + " of " + next.getMaxretries()
+                        + " starts in " + next.getRetrydelaysecs() + " seconds.");
+                CompletableFuture.runAsync(() -> {
+                    try {
+                        this.executeJob(smartdataurl, collection, storage, job, new SmartDataAccessor(smartdataurl), preJobInfo, next, JobMode.PIPELINE);
+                    } catch (RuntimeException e) {
+                        Logger.log("Could not retry job >" + jobid + "<: " + e.getLocalizedMessage());
+                        next.close();
+                    }
+                });
                 return;
             }
             final RunRecord chainParentRun = currun;
@@ -1654,6 +1794,7 @@ public class JobRunner {
             result.add("error", e.getClass().getSimpleName() + " occured: " + JSONFormatter.escapeForJson(e.getLocalizedMessage()));
             currun.setRunstate("error");
             currun.setErrorclass("internal");
+            currun.getChainRun().markFailed();
             // saveResultLog can itself throw (DB hiccup). Logging that must
             // not kill the repeating schedule (replay-fields.md 6.5): catch
             // here instead of rethrowing into the scheduled task.

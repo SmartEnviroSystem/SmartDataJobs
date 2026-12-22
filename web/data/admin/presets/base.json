@@ -96,16 +96,14 @@
                                 "default": false
                             },
                             {
-                                "isNullable": false,
                                 "name": "reusable",
-                                "type": "bool",
-                                "default": false
+                                "type": "bool"
                             },
                             {
                                 "isNullable": false,
                                 "name": "resultttlsecs",
                                 "type": "int4",
-                                "default": 0
+                                "default": -1
                             },
                             {
                                 "isNullable": false,
@@ -130,6 +128,18 @@
                                 "name": "stoppable",
                                 "type": "bool",
                                 "default": true
+                            },
+                            {
+                                "isNullable": false,
+                                "name": "relativepaths",
+                                "type": "bool",
+                                "default": false
+                            },
+                            {
+                                "isNullable": false,
+                                "name": "isolatedtables",
+                                "type": "bool",
+                                "default": false
                             }
                         ]
                     }
@@ -336,6 +346,10 @@
                                 "type": "int4"
                             },
                             {
+                                "name": "outputfolder",
+                                "type": "varchar"
+                            },
+                            {
                                 "isNullable": false,
                                 "name": "startjob_id",
                                 "type": "int8",
@@ -414,10 +428,8 @@
                                 "default": "always"
                             },
                             {
-                                "isNullable": false,
                                 "name": "reuseallowed",
-                                "type": "bool",
-                                "default": false
+                                "type": "bool"
                             },
                             {
                                 "name": "maxageresultsecs",

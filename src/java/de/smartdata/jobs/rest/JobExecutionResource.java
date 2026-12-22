@@ -468,6 +468,51 @@ public class JobExecutionResource {
     }
 
     @GET
+    @Path("/effects")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Declared side effects of jobs",
+            description = "Lists for each job what it reads, writes, deletes, marks, creates as file, executes or sends, "
+                    + "derived from its params and isolation flags (isolatedtables, relativepaths). SmartData effects carry "
+                    + "smartdataurl, storage and collection, all others the param value. category is read, reversible (isolated "
+                    + "via isolatedtables or relativepaths) or irreversible (breaking). Also reports derived or explicit "
+                    + "reusability, retrying edges, and a warning when a retried job has irreversible effects.")
+    @APIResponse(responseCode = "200", description = "Effects per job",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"list\":[{\"id\":7,\"name\":\"store\",\"action\":\"WriteData\",\"isolatedtables\":true,\"relativepaths\":false,"
+                            + "\"breaking\":false,\"reusable\":true,\"reusableSource\":\"derived\","
+                            + "\"effects\":[{\"kind\":\"write\",\"category\":\"reversible\",\"breaking\":false,\"isolated\":true,"
+                            + "\"param\":\"collection\",\"smartdataurl\":\"/SmartData\",\"storage\":\"smartmonitoring\",\"collection\":\"data_1\"}],"
+                            + "\"retries\":[{\"edge\":3,\"pre_job_id\":6,\"chainid\":2,\"maxretries\":2,\"retrydelaysecs\":60}]}]}"))
+    @APIResponse(responseCode = "500", description = "Could not read the jobs")
+    public Response effects(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Only this job") @QueryParam("id") Long id) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        try {
+            rob.add("list", jobrunner.getEffects(smartdataurl, collection, storage, id));
+            rob.setStatus(Response.Status.OK);
+        } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
+            rob.addException(ex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponse();
+    }
+
+    @GET
     @Path("/stopAll")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "stopAll", description = "Stops all running jobs.")
