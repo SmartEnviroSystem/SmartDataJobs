@@ -156,29 +156,63 @@ public class JobExecutionResource {
     @Produces(MediaType.APPLICATION_JSON)
     public Response applyCronMigration(@QueryParam("target") String target, JsonObject plan) {
         if (plan == null || !(plan.get("anchor") instanceof JsonString)) {
-            return cronError(Response.Status.BAD_REQUEST, "Bitte zuerst die Migrationsvorschau laden.");
+            return migrationError(Response.Status.BAD_REQUEST, "Bitte zuerst die Migrationsvorschau laden.");
         }
         return cronMigration(target, plan);
     }
 
     private Response cronMigration(String target, JsonObject plan) {
         if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
-            return cronError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
+            return migrationError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
         }
         try {
             return Response.ok(jobrunner.migrateCronTimers("/" + target, plan))
                     .header("Cache-Control", "no-store").build();
         } catch (DateTimeParseException ex) {
-            return cronError(Response.Status.BAD_REQUEST, "Ungültiger Zeitpunkt. Bitte die Vorschau neu laden.");
+            return migrationError(Response.Status.BAD_REQUEST, "Ungültiger Zeitpunkt. Bitte die Vorschau neu laden.");
         } catch (IllegalStateException ex) {
-            return cronError(Response.Status.CONFLICT, ex.getMessage());
+            return migrationError(Response.Status.CONFLICT, ex.getMessage());
         } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
-            return cronError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
+            return migrationError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
         }
     }
 
-    private static Response cronError(Response.Status status, String message) {
+    private static Response migrationError(Response.Status status, String message) {
         return Response.status(status).entity(Json.createObjectBuilder().add("error", message).build()).build();
+    }
+
+    @GET
+    @Path("/objectLinks")
+    @SmartUserAuth
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response previewObjectLinks(@QueryParam("target") String target) {
+        return objectLinks(target, null);
+    }
+
+    @POST
+    @Path("/objectLinks")
+    @SmartUserAuth
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response applyObjectLinks(@QueryParam("target") String target, JsonObject plan) {
+        if (plan == null || !(plan.get("links") instanceof JsonArray)) {
+            return migrationError(Response.Status.BAD_REQUEST, "Bitte zuerst die Vorschau laden.");
+        }
+        return objectLinks(target, plan);
+    }
+
+    private Response objectLinks(String target, JsonObject plan) {
+        if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
+            return migrationError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
+        }
+        try {
+            return Response.ok(jobrunner.migrateObjectLinks("/" + target, plan))
+                    .header("Cache-Control", "no-store").build();
+        } catch (IllegalStateException ex) {
+            return migrationError(Response.Status.CONFLICT, ex.getMessage());
+        } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
+            return migrationError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
+        }
     }
 
     @GET

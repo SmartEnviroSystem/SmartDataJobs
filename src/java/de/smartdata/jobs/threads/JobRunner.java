@@ -4,6 +4,7 @@ import de.smartdata.jobs.actions.*;
 import de.smartdata.jobs.data.ChainRun;
 import de.smartdata.jobs.data.JobTransaction;
 import de.smartdata.jobs.data.CronTimerMigration;
+import de.smartdata.jobs.data.ObjectLinkMigration;
 import de.smartdata.jobs.data.SmartDataAccessor;
 import de.smartdata.jobs.data.SmartDataAccessorException;
 import de.smartdata.jobs.data.RunRecord;
@@ -1762,6 +1763,32 @@ public class JobRunner {
             }
             if (expected != null) {
                 applyLegacyPipelines(acc, storage, collection, migration);
+            }
+            finishLegacyMigration(transaction, expected != null);
+            return plan;
+        } finally {
+            transaction.end(false);
+        }
+    }
+
+    /** Previews or fills the links between jobs and monitoring objects. */
+    public synchronized JsonObject migrateObjectLinks(String smartdataurl, JsonObject expected)
+            throws SmartDataAccessorException {
+        String storage = "smartmonitoring";
+        String collection = "datajobs";
+        SmartDataAccessor acc = new SmartDataAccessor(smartdataurl);
+        ObjectLinkMigration migration = new ObjectLinkMigration(acc, smartdataurl, storage, collection);
+        JsonArray effects = getEffects(smartdataurl, collection, storage, null);
+        JobTransaction transaction = JobTransaction.begin();
+        try {
+            JsonObject plan = migration.plan(effects);
+            if (expected != null) {
+                migration.prepare();
+                JsonObject current = migration.plan(effects);
+                if (!current.getJsonArray("links").equals(expected.getJsonArray("links"))) {
+                    throw new IllegalStateException("Die Daten haben sich geändert. Bitte die Vorschau neu laden.");
+                }
+                migration.apply(current);
             }
             finishLegacyMigration(transaction, expected != null);
             return plan;
