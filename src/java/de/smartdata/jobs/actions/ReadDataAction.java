@@ -36,6 +36,7 @@ public class ReadDataAction extends AbstractNetworkAction {
     private String userpwd;
     private JsonValue requestBody;
     private String preJobField;
+    private boolean useIsolatedTable;
 
     @Override
     public JsonArray getParamsDescription() {
@@ -94,6 +95,11 @@ public class ReadDataAction extends AbstractNetworkAction {
                         .add("type", "string")
                         .add("description", "Optional name of the field in previous job result to use as input body or for merging.")
                         .add("optional", true))
+                .add(Json.createObjectBuilder()
+                        .add("name", "useIsolatedTable")
+                        .add("type", "bool")
+                        .add("description", "If true, reads from the predecessor job's isolated table (from prejobinfo.result.isolatedCollection).")
+                        .add("optional", true))
                 .build();
     }
 
@@ -138,6 +144,7 @@ public class ReadDataAction extends AbstractNetworkAction {
         }
 
         this.preJobField = params.getString("prejobfield", null);
+        this.useIsolatedTable = params.getBoolean("useIsolatedTable", false);
 
     }
 
@@ -170,6 +177,27 @@ public class ReadDataAction extends AbstractNetworkAction {
             // Handling for SmartData API
             SmartDataAccessor sda = new SmartDataAccessor(this.smartdataurl);
             try {
+                if (this.useIsolatedTable) {
+                    String isolated = preJobIsolatedCollection();
+                    if (isolated == null) {
+                        result.add("state", "failed");
+                        result.add("statemsg", "useIsolatedTable is enabled, but predecessor did not produce an isolated table.");
+                        return result.build();
+                    }
+                    JsonObjectBuilder updated = params == null ? Json.createObjectBuilder() : Json.createObjectBuilder(params);
+                    updated.add("collection", isolated);
+                    if ((params == null || !params.containsKey("storage")) && preJobStorage() != null) {
+                        updated.add("storage", preJobStorage());
+                    }
+                    params = updated.build();
+                    result.add("isolatedCollection", isolated);
+                }
+                if (params != null && params.containsKey("collection")) {
+                    result.add("collection", params.getString("collection"));
+                }
+                if (params != null && params.containsKey("storage")) {
+                    result.add("storage", params.getString("storage"));
+                }
                 JsonArray data = sda.fetchData(params, result);
                 result.add("records",data);
                 result.add("state", "finished");

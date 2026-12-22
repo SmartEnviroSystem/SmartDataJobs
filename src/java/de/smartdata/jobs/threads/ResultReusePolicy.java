@@ -20,10 +20,39 @@ public final class ResultReusePolicy {
     public record Decision(Verdict verdict, String reason, Instant validUntil,
                            UUID inputFromRunId, JsonObject preJobInfo) {}
 
-    private static final Set<String> BOUNDED = Set.of("CommandExecution");
-    private static final Set<String> DURABLE = Set.of("WriteData", "Mail", "SendNotification", "DeleteData");
-
     private ResultReusePolicy() {}
+
+    /**
+     * Derives whether a job's result can be automatically reused (when reusable=null)
+     * based on its action type and declared isolation flags (isolatedtables / relativepaths).
+     *
+     * @return null if derivably reusable, or the reason why it must be re-executed
+     */
+    public static String deriveReuseBlockReason(JsonObject job, JsonObject params) {
+        String action = job.getString("action", "");
+        if ("ReadData".equals(action)) {
+            return "read jobs must fetch fresh data";
+        }
+        boolean isolatedTables = job.getBoolean("isolatedtables", false);
+        boolean relativePaths = job.getBoolean("relativepaths", false);
+        return switch (action) {
+            case "WriteData" -> {
+                if (params != null && !params.containsKey("smartdataurl") && params.containsKey("url")) {
+                    yield "external HTTP write cannot be isolated; treated as breaking and not reusable";
+                }
+                yield isolatedTables
+                        ? null
+                        : "job does not declare isolatedtables=true; treated as breaking and not reusable";
+            }
+            case "DeleteData" -> isolatedTables
+                    ? null
+                    : "job does not declare isolatedtables=true; treated as breaking and not reusable";
+            case "CommandExecution", "CreateFlagFile" -> relativePaths
+                    ? null
+                    : "job does not declare relativepaths=true; treated as breaking and not reusable";
+            default -> "action cannot be isolated automatically; treated as breaking and not reusable";
+        };
+    }
 
     /** @param ranElsewhere the predecessor job ran in another run since, so its output may be overwritten */
     public static Decision decide(JsonObject parent, JsonObject successor, JsonObject job,
@@ -64,11 +93,13 @@ public final class ResultReusePolicy {
             return rerun("result outside this replay's scope");
         }
         String action = job.getString("action", "");
-        if (derive && "ReadData".equals(action)) {
-            return rerun("read jobs must fetch fresh data");
-        }
-        if (derive && !DURABLE.contains(action) && !BOUNDED.contains(action)) {
-            return rerun("action does not support result reuse");
+        JsonObject parentInput = readObject(parent.getString("input", null));
+        JsonObject parentParams = parentInput != null && parentInput.get("params") instanceof JsonObject captured ? captured : null;
+        if (derive) {
+            String blockReason = deriveReuseBlockReason(job, parentParams);
+            if (blockReason != null) {
+                return rerun(blockReason);
+            }
         }
         String basis = job.getString("resultttlbasis", "wallclock");
         if (!"wallclock".equalsIgnoreCase(basis) && !"schedule".equalsIgnoreCase(basis)) {
@@ -106,9 +137,6 @@ public final class ResultReusePolicy {
         } catch (DateTimeParseException ex) {
             return rerun("invalid result timestamp");
         }
-        if (derive && deadline == null && BOUNDED.contains(action)) {
-            return rerun("action requires a finite result lifetime");
-        }
         if (deadline != null && !now.isBefore(deadline)) {
             return new Decision(Verdict.RERUN, "stored result expired", deadline, null, null);
         }
@@ -123,10 +151,9 @@ public final class ResultReusePolicy {
                 || (saved.containsKey("result") && !result.equals(saved.get("result"))))) {
             return rerun("saved input does not match the predecessor");
         }
-        JsonObject parentInput = readObject(parent.getString("input", null));
         JsonObject params = saved != null && saved.get("params") instanceof JsonObject captured ? captured : null;
-        if (params == null && parentInput != null && parentInput.get("params") instanceof JsonObject captured) {
-            params = captured;
+        if (params == null && parentParams != null) {
+            params = parentParams;
         }
         if (params == null) {
             return rerun("predecessor parameters are missing");
@@ -137,7 +164,7 @@ public final class ResultReusePolicy {
                 UUID.fromString(parent.getString("runid")), info.build());
     }
 
-    private static Boolean flag(JsonObject row, String name) {
+    public static Boolean flag(JsonObject row, String name) {
         JsonValue value = row.get(name);
         if (value == null) {
             return null;

@@ -57,24 +57,33 @@ public class CreateFlagFileAction extends Action {
         JsonObjectBuilder result = Json.createObjectBuilder();
 
         try {
-            String measurementId = generateMeasurementId();
+            Path targetPath = isRelativePaths()
+                    ? resolveStagedPath(filePath)
+                    : Paths.get(filePath).toAbsolutePath();
+            String measurementId = generateMeasurementId(targetPath);
             System.out.print("1");
-            writeJsonFile(measurementId);
+            writeJsonFile(targetPath, measurementId);
             System.out.print("11");
 
-            return result
+            result
                     .add("status", 200)
+                    .add("state", "finished")
                     .add("message", "Flag file created successfully")
                     .add("measurementProcessId", measurementId)
                     //TEST 
                     .add("finish", true)
-                    .add("file_Path", filePath)
-                    .build();
+                    .add("file_Path", filePath);
+            if (isRelativePaths() && getStagingDir() != null) {
+                result.add("stagingDir", getStagingDir().toString());
+            }
+            return result.build();
 
         } catch (IOException e) {
             Logger.addMessage(new Message("Error creating flag file: " + e.getLocalizedMessage(), MessageLevel.ERROR));
             return result
                     .add("status", 500)
+                    .add("state", "failed")
+                    .add("statemsg", "Error creating flag file: " + e.getMessage())
                     .add("message", "Error creating flag file: " + e.getMessage())
                     .build();
         }
@@ -84,8 +93,7 @@ public class CreateFlagFileAction extends Action {
      * Creates or overwrites the JSON file with the measurement ID and
      * timestamps.
      */
-    private void writeJsonFile(String data) throws IOException {
-        Path path = Paths.get(filePath).toAbsolutePath();
+    private void writeJsonFile(Path path, String data) throws IOException {
         Path directories = path.getParent();
         Path firstCreated = null;
         for (Path dir = directories; dir != null && !Files.exists(dir); dir = dir.getParent()) {
@@ -141,11 +149,11 @@ public class CreateFlagFileAction extends Action {
      * 00a0c9_20251201_001). If measurements already exist for today, the
      * counter is incremented.
      */
-    private String generateMeasurementId() throws IOException {
+    private String generateMeasurementId(Path path) throws IOException {
         LocalDate today = LocalDate.now(ZONE);
         int newNumber = 1;
 
-        Optional<String> lastIdOpt = readLastMeasurementId();
+        Optional<String> lastIdOpt = readLastMeasurementId(path);
         if (lastIdOpt.isPresent()) {
             String lastId = lastIdOpt.get();
             String[] parts = lastId.split("_");
@@ -201,8 +209,7 @@ public class CreateFlagFileAction extends Action {
     /**
      * Reads the measurement ID from the existing JSON file, if it exists.
      */
-    private Optional<String> readLastMeasurementId() {
-        Path path = Paths.get(filePath);
+    private Optional<String> readLastMeasurementId(Path path) {
         if (!Files.exists(path)) {
             return Optional.empty();
         }

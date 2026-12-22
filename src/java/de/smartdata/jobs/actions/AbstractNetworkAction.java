@@ -56,7 +56,7 @@ public abstract class AbstractNetworkAction extends Action {
     }
 
     @Override
-    public JsonArray getEffects(JsonObject params) {
+    public JsonArray getEffects(JsonObject params, JsonObject job) {
         if (params != null && params.containsKey("smartdataurl")) {
             try {
                 JsonObject target = smartDataParams(params);
@@ -71,7 +71,7 @@ public abstract class AbstractNetworkAction extends Action {
                 // a broken urlparams is reported when the job runs
             }
         }
-        return super.getEffects(params);
+        return super.getEffects(params, job);
     }
 
     public String buildQueryParams(String urlParamsJson) throws UnsupportedEncodingException {

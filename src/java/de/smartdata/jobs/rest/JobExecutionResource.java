@@ -472,16 +472,17 @@ public class JobExecutionResource {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "Declared side effects of jobs",
             description = "Lists for each job what it reads, writes, deletes, marks, creates as file, executes or sends, "
-                    + "derived from its params. SmartData effects carry smartdataurl, storage and collection, "
-                    + "all others the param value. category is read, reversible (undone when the job fails: local database "
-                    + "writes, flag files) or irreversible (REST requests, mails, commands). retries lists the edges that retry "
-                    + "the job after a failure; a job with retries and irreversible effects carries a warning.")
+                    + "derived from its params and isolation flags (isolatedtables, relativepaths). SmartData effects carry "
+                    + "smartdataurl, storage and collection, all others the param value. category is read, reversible (isolated "
+                    + "via isolatedtables or relativepaths) or irreversible (breaking). Also reports derived or explicit "
+                    + "reusability, retrying edges, and a warning when a retried job has irreversible effects.")
     @APIResponse(responseCode = "200", description = "Effects per job",
             content = @Content(mediaType = "application/json",
-                    example = "{\"list\":[{\"id\":7,\"name\":\"store\",\"action\":\"WriteData\",\"effects\":[{\"kind\":\"write\",\"category\":\"reversible\","
+                    example = "{\"list\":[{\"id\":7,\"name\":\"store\",\"action\":\"WriteData\",\"isolatedtables\":true,\"relativepaths\":false,"
+                            + "\"breaking\":false,\"reusable\":true,\"reusableSource\":\"derived\","
+                            + "\"effects\":[{\"kind\":\"write\",\"category\":\"reversible\",\"breaking\":false,\"isolated\":true,"
                             + "\"param\":\"collection\",\"smartdataurl\":\"/SmartData\",\"storage\":\"smartmonitoring\",\"collection\":\"data_1\"}],"
-                            + "\"retries\":[{\"edge\":3,\"pre_job_id\":6,\"chainid\":2,\"maxretries\":2,\"retrydelaysecs\":60}],"
-                            + "\"warning\":\"Retried after a failure: its irreversible effects may happen twice.\"}]}"))
+                            + "\"retries\":[{\"edge\":3,\"pre_job_id\":6,\"chainid\":2,\"maxretries\":2,\"retrydelaysecs\":60}]}]}"))
     @APIResponse(responseCode = "500", description = "Could not read the jobs")
     public Response effects(
             @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,

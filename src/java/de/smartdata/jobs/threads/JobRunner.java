@@ -19,7 +19,9 @@ import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonString;
 import jakarta.json.JsonReader;
 import jakarta.json.JsonValue;
+import java.io.IOException;
 import java.io.StringReader;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
@@ -360,6 +362,19 @@ public class JobRunner {
                 }
             }
 
+            runRecord.setRelativePaths(job.getBoolean("relativepaths", false));
+            runRecord.setIsolatedTables(job.getBoolean("isolatedtables", false));
+            if (runRecord.isRelativePaths() && runRecord.getChainRun().getOutputFolder() == null) {
+                returnJson.add("state", "failed");
+                returnJson.add("statemsg", "Job has relativepaths=true, but no pipeline outputfolder is configured.");
+                runRecord.setRunstate("failed");
+                runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
+                JsonObject result = returnJson.build();
+                saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
+                return result;
+            }
+
             // Get jobs action
             final Action jobsaction = getJobAction(job);
 
@@ -369,6 +384,7 @@ public class JobRunner {
                 returnJson.add("statemsg", "There is no action with name >" + job.getString("action", "") + "< implemented.");
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
                 JsonObject result = returnJson.build();
                 saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
@@ -388,6 +404,7 @@ public class JobRunner {
                 returnJson.add("statemsg", "Job is misconfigured: at least one parameter could not be loaded (see paramError).");
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
                 JsonObject result = returnJson.build();
                 saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
@@ -401,6 +418,7 @@ public class JobRunner {
                 returnJson.add("statemsg", "Missconfigured action >" + job.getString("action") + "< Action reported: " + acex.getLocalizedMessage());
                 runRecord.setRunstate("failed");
                 runRecord.setErrorclass("misconfigured");
+                runRecord.getChainRun().markFailed();
                 JsonObject result = returnJson.build();
                 saveResultLog(smartdataurl, collection, storage, result, runRecord, true, false);
                 return result;
@@ -517,8 +535,9 @@ public class JobRunner {
             if (!this.isActive(smartdataurl, collection, storage, startjob)) {
                 throw new IllegalStateException("The start job >" + startjob + "< of pipeline >" + chainid + "< is inactive.");
             }
+            String outputFolder = pipeline.getString("outputfolder", null);
             PipelineRun run = new PipelineRun(smartdataurl, collection, storage, chainid, startjob,
-                    this.pipelineJobs(acc, storage, collection, pipeline), new ChainRun(chainid));
+                    this.pipelineJobs(acc, storage, collection, pipeline), new ChainRun(chainid, outputFolder));
             JsonObjectBuilder result = Json.createObjectBuilder().add("pipeline", chainid);
             JsonArrayBuilder waitingfor = Json.createArrayBuilder();
             boolean waits = false;
@@ -572,6 +591,16 @@ public class JobRunner {
             if (!activePipelineRuns.remove(run)) {
                 return;
             }
+        }
+        if (!run.chainRun().isFailed() && !run.chainRun().isStopped()) {
+            try {
+                run.chainRun().commitStagedFiles();
+            } catch (IOException ex) {
+                Logger.log("Could not move staged files for pipeline run >" + run.chainRun().getChainrunid()
+                        + "< to outputfolder: " + ex.getLocalizedMessage());
+            }
+        } else {
+            run.chainRun().cleanupStaging();
         }
         Logger.log("Pipeline run >" + run.chainRun().getChainrunid() + "< of pipeline >" + run.chainid() + "< is done.");
         this.startWaitingPipelineRuns();
@@ -1439,8 +1468,25 @@ public class JobRunner {
                 entry.add("error", "Job is misconfigured: at least one parameter could not be loaded.");
                 paramErrors.build().forEach(entry::add);
             } else {
-                JsonArray jobEffects = action.getEffects(paramobj);
+                JsonArray jobEffects = action.getEffects(paramobj, job);
                 entry.add("effects", jobEffects);
+                entry.add("isolatedtables", job.getBoolean("isolatedtables", false));
+                entry.add("relativepaths", job.getBoolean("relativepaths", false));
+                boolean breaking = jobEffects.getValuesAs(JsonObject.class).stream()
+                        .anyMatch(e -> e.getBoolean("breaking", false));
+                entry.add("breaking", breaking);
+                Boolean reusableFlag = ResultReusePolicy.flag(job, "reusable");
+                if (reusableFlag != null) {
+                    entry.add("reusable", reusableFlag);
+                    entry.add("reusableSource", "explicit");
+                } else {
+                    String blockReason = ResultReusePolicy.deriveReuseBlockReason(job, paramobj);
+                    entry.add("reusable", blockReason == null);
+                    entry.add("reusableSource", "derived");
+                    if (blockReason != null) {
+                        entry.add("reusableReason", blockReason);
+                    }
+                }
                 JsonArray retries = retryingEdges(edges, job.getJsonNumber("id").longValue());
                 entry.add("retries", retries);
                 boolean irreversible = jobEffects.getValuesAs(JsonObject.class).stream().anyMatch(e -> "irreversible".equals(e.getString("category")));
@@ -1601,11 +1647,14 @@ public class JobRunner {
         } else if (run != null && run.getParentrunid() != null) {
             currun = run.nextRun();
         } else {
-            currun = new ChainRun(run != null ? run.getChainid() : null).newRootRun(jobid);
+            currun = new ChainRun(run != null ? run.getChainid() : null,
+                    run != null ? run.getChainRun().getOutputFolder() : null).newRootRun(jobid);
             if (run != null) {
                 currun.setInput(run.getInput());
                 currun.setInputhash(run.getInputhash());
                 currun.setAttempt(run.getAttempt());
+                currun.setRelativePaths(run.isRelativePaths());
+                currun.setIsolatedTables(run.isIsolatedTables());
             }
         }
         schedule.current = currun;
@@ -1634,6 +1683,11 @@ public class JobRunner {
             JsonObject result;
             JobTransaction tx = JobTransaction.begin();
             try {
+                if (currun.isRelativePaths()) {
+                    Path stageDir = currun.getChainRun().prepareStageDir(currun);
+                    currun.setStagingDir(stageDir);
+                    JobTransaction.onRollback(() -> ChainRun.deleteRecursively(stageDir));
+                }
                 jobsaction.setRun(currun);
                 result = jobsaction.call();
             } catch (Exception actionEx) {
@@ -1644,9 +1698,12 @@ public class JobRunner {
                         .add("error", actionEx.getClass().getSimpleName() + " occured: " + JSONFormatter.escapeForJson(actionEx.getLocalizedMessage()))
                         .build();
             }
-            String txError = tx.end(!RunOutcome.from(result).isError());
+            boolean actionOk = !RunOutcome.from(result).isError();
+            String txError = tx.end(actionOk);
             if (txError != null) {
                 result = Json.createObjectBuilder(result).add("state", "failed").add("statemsg", txError).build();
+            } else if (actionOk && currun.getStagingDir() != null) {
+                currun.getChainRun().recordCommittedStageDir(currun.getStagingDir());
             }
             currun.setDurationms(System.currentTimeMillis() - startTime);
 
@@ -1696,6 +1753,8 @@ public class JobRunner {
                     && !NOT_RETRYABLE.contains(Objects.toString(currun.getErrorclass(), "")) && !currun.getChainRun().isStopped();
             if (retry) {
                 currun.setRunstate("retried");
+            } else if (haserror) {
+                currun.getChainRun().markFailed();
             }
             saveResultLog(smartdataurl, collection, storage, result, currun, haserror, wastimeout);
             if (stoppedMeanwhile) {
@@ -1735,6 +1794,7 @@ public class JobRunner {
             result.add("error", e.getClass().getSimpleName() + " occured: " + JSONFormatter.escapeForJson(e.getLocalizedMessage()));
             currun.setRunstate("error");
             currun.setErrorclass("internal");
+            currun.getChainRun().markFailed();
             // saveResultLog can itself throw (DB hiccup). Logging that must
             // not kill the repeating schedule (replay-fields.md 6.5): catch
             // here instead of rethrowing into the scheduled task.

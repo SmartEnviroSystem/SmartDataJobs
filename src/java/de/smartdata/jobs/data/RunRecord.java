@@ -1,5 +1,6 @@
 package de.smartdata.jobs.data;
 
+import java.nio.file.Path;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -37,6 +38,9 @@ public class RunRecord {
     private OffsetDateTime resultvaliduntil;
     private long durationms = -1;
     private UUID inputfromrunid;
+    private boolean relativePaths;
+    private boolean isolatedTables;
+    private Path stagingDir;
     private final AtomicBoolean closed = new AtomicBoolean();
 
     RunRecord(ChainRun chainRun, UUID runid, long jobid) {
@@ -194,6 +198,30 @@ public class RunRecord {
         this.inputfromrunid = inputfromrunid;
     }
 
+    public boolean isRelativePaths() {
+        return relativePaths;
+    }
+
+    public void setRelativePaths(boolean relativePaths) {
+        this.relativePaths = relativePaths;
+    }
+
+    public boolean isIsolatedTables() {
+        return isolatedTables;
+    }
+
+    public void setIsolatedTables(boolean isolatedTables) {
+        this.isolatedTables = isolatedTables;
+    }
+
+    public Path getStagingDir() {
+        return stagingDir;
+    }
+
+    public void setStagingDir(Path stagingDir) {
+        this.stagingDir = stagingDir;
+    }
+
     /**
      * Marks the run as done: it ended without running, or it ran and its
      * successors are opened. Only the first call counts.
@@ -215,6 +243,8 @@ public class RunRecord {
         next.inputfromrunid = inputfromrunid;
         next.maxretries = maxretries;
         next.retrydelaysecs = retrydelaysecs;
+        next.relativePaths = relativePaths;
+        next.isolatedTables = isolatedTables;
         return next;
     }
 
