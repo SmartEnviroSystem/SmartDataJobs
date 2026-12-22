@@ -1,6 +1,7 @@
 package de.smartdata.jobs.rest;
 
 import de.fhbielefeld.scl.rest.util.ResponseObjectBuilder;
+import de.fhbielefeld.smartuser.annotations.SmartUserAuth;
 import de.smartdata.jobs.actions.ActionDocumentation;
 import de.smartdata.jobs.threads.JobRunner;
 import de.smartdata.jobs.threads.JobRunnerException;
@@ -10,12 +11,16 @@ import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
+import jakarta.json.JsonString;
+import jakarta.ws.rs.Consumes;
 import jakarta.ws.rs.GET;
+import jakarta.ws.rs.POST;
 import jakarta.ws.rs.Path;
 import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import java.time.format.DateTimeParseException;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.parameters.Parameter;
@@ -137,16 +142,92 @@ public class JobExecutionResource {
     }
 
     @GET
+    @Path("/cronMigration")
+    @SmartUserAuth
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response previewCronMigration(@QueryParam("target") String target) {
+        return cronMigration(target, null);
+    }
+
+    @POST
+    @Path("/cronMigration")
+    @SmartUserAuth
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response applyCronMigration(@QueryParam("target") String target, JsonObject plan) {
+        if (plan == null || !(plan.get("anchor") instanceof JsonString)) {
+            return migrationError(Response.Status.BAD_REQUEST, "Bitte zuerst die Migrationsvorschau laden.");
+        }
+        return cronMigration(target, plan);
+    }
+
+    private Response cronMigration(String target, JsonObject plan) {
+        if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
+            return migrationError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
+        }
+        try {
+            return Response.ok(jobrunner.migrateCronTimers("/" + target, plan))
+                    .header("Cache-Control", "no-store").build();
+        } catch (DateTimeParseException ex) {
+            return migrationError(Response.Status.BAD_REQUEST, "Ungültiger Zeitpunkt. Bitte die Vorschau neu laden.");
+        } catch (IllegalStateException ex) {
+            return migrationError(Response.Status.CONFLICT, ex.getMessage());
+        } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
+            return migrationError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
+        }
+    }
+
+    private static Response migrationError(Response.Status status, String message) {
+        return Response.status(status).entity(Json.createObjectBuilder().add("error", message).build()).build();
+    }
+
+    @GET
+    @Path("/objectLinks")
+    @SmartUserAuth
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response previewObjectLinks(@QueryParam("target") String target) {
+        return objectLinks(target, null);
+    }
+
+    @POST
+    @Path("/objectLinks")
+    @SmartUserAuth
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response applyObjectLinks(@QueryParam("target") String target, JsonObject plan) {
+        if (plan == null || !(plan.get("links") instanceof JsonArray)) {
+            return migrationError(Response.Status.BAD_REQUEST, "Bitte zuerst die Vorschau laden.");
+        }
+        return objectLinks(target, plan);
+    }
+
+    private Response objectLinks(String target, JsonObject plan) {
+        if (target == null || !target.matches("[A-Za-z0-9_-]+")) {
+            return migrationError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
+        }
+        try {
+            return Response.ok(jobrunner.migrateObjectLinks("/" + target, plan))
+                    .header("Cache-Control", "no-store").build();
+        } catch (IllegalStateException ex) {
+            return migrationError(Response.Status.CONFLICT, ex.getMessage());
+        } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
+            return migrationError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
+        }
+    }
+
+    @GET
     @Path("/startAll")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startAll",
-            description = "Starts all defined jobs.")
+            description = "Creates the missing pipelines and schedules the timers of all pipelines. "
+                    + "A timer fires by timercron between timerstart and timerstop, or once at timerstart without timercron. "
+                    + "Jobs have no timers; a job runs by hand or as a step of a pipeline.")
     @APIResponse(
             responseCode = "200",
-            description = "Jobs started",
+            description = "Pipeline timers scheduled",
             content = @Content(
                     mediaType = "application/json",
-                    example = "{\"jobs\" : [{\"id\" :  1, \"name\" : \"job1\"}]}"
+                    example = "{\"pipelines\" : [{\"id\" : 1, \"name\" : \"pipeline1\", \"state\" : \"scheduled\", \"nextexecution\" : \"2026-12-08T11:20+01:00\"}]}"
             ))
     @APIResponse(
             responseCode = "500",
@@ -172,8 +253,7 @@ public class JobExecutionResource {
             storage = "public";
         }
         try {
-            JsonArray jobsinfos = jobrunner.startAll(smartdataurl, collection, storage);
-            rob.add("jobs", jobsinfos);
+            rob.add("pipelines", jobrunner.startAll(smartdataurl, collection, storage));
             rob.setStatus(Response.Status.OK);
         } catch (JobRunnerException jrex) {
             rob.addException(jrex);
@@ -186,7 +266,7 @@ public class JobExecutionResource {
     @Path("/start")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "start one job",
-            description = "Starts the job with the given id.")
+            description = "Runs the active job with the given id once now.")
     @APIResponse(
             responseCode = "200",
             description = "Job started",
@@ -468,6 +548,51 @@ public class JobExecutionResource {
     }
 
     @GET
+    @Path("/effects")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Operation(summary = "Declared side effects of jobs",
+            description = "Lists for each job what it reads, writes, deletes, marks, creates as file, executes or sends, "
+                    + "derived from its params and isolation flags (isolatedtables, relativepaths). SmartData effects carry "
+                    + "smartdataurl, storage and collection, all others the param value. category is read, reversible (isolated "
+                    + "via isolatedtables or relativepaths) or irreversible (breaking). Also reports derived or explicit "
+                    + "reusability, retrying edges, and a warning when a retried job has irreversible effects.")
+    @APIResponse(responseCode = "200", description = "Effects per job",
+            content = @Content(mediaType = "application/json",
+                    example = "{\"list\":[{\"id\":7,\"name\":\"store\",\"action\":\"WriteData\",\"isolatedtables\":true,\"relativepaths\":false,"
+                            + "\"breaking\":false,\"reusable\":true,\"reusableSource\":\"derived\","
+                            + "\"effects\":[{\"kind\":\"write\",\"category\":\"reversible\",\"breaking\":false,\"isolated\":true,"
+                            + "\"param\":\"collection\",\"smartdataurl\":\"/SmartData\",\"storage\":\"smartmonitoring\",\"collection\":\"data_1\"}],"
+                            + "\"retries\":[{\"edge\":3,\"pre_job_id\":6,\"chainid\":2,\"maxretries\":2,\"retrydelaysecs\":60}]}]}"))
+    @APIResponse(responseCode = "500", description = "Could not read the jobs")
+    public Response effects(
+            @Parameter(description = "URL to smartdata instance") @QueryParam("smartdataurl") String smartdataurl,
+            @Parameter(description = "Collection name where tasks are defined") @QueryParam("collection") String collection,
+            @Parameter(description = "Storage name where tasks are defined") @QueryParam("storage") String storage,
+            @Parameter(description = "Only this job") @QueryParam("id") Long id) {
+        ResponseObjectBuilder rob = new ResponseObjectBuilder();
+        if (smartdataurl == null) {
+            smartdataurl = "http://localhost:8080/SmartData";
+        }
+        if (smartdataurl.startsWith("/")) {
+            smartdataurl = "http://localhost:8080" + smartdataurl;
+        }
+        if (collection == null) {
+            collection = "datajobs";
+        }
+        if (storage == null) {
+            storage = "public";
+        }
+        try {
+            rob.add("list", jobrunner.getEffects(smartdataurl, collection, storage, id));
+            rob.setStatus(Response.Status.OK);
+        } catch (de.smartdata.jobs.data.SmartDataAccessorException ex) {
+            rob.addException(ex);
+            rob.setStatus(Response.Status.INTERNAL_SERVER_ERROR);
+        }
+        return rob.toResponse();
+    }
+
+    @GET
     @Path("/stopAll")
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "stopAll", description = "Stops all running jobs.")
@@ -709,7 +834,7 @@ public class JobExecutionResource {
     @Produces(MediaType.APPLICATION_JSON)
     @Operation(summary = "startOnce",
             description = "Runs the job with the given id once now, whether it is active or not. "
-            + "A waiting timer keeps its schedule. The job definition stays unchanged.")
+            + "The job definition stays unchanged.")
     @APIResponse(
             responseCode = "200",
             description = "One execution accepted",

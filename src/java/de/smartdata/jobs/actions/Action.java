@@ -1,5 +1,6 @@
 package de.smartdata.jobs.actions;
 
+import de.smartdata.jobs.data.ChainRun;
 import de.smartdata.jobs.data.RunRecord;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
@@ -7,6 +8,8 @@ import jakarta.json.JsonArrayBuilder;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonObjectBuilder;
 import jakarta.json.JsonValue;
+import java.io.IOException;
+import java.nio.file.Path;
 import java.util.Map;
 import java.util.concurrent.Callable;
 
@@ -46,6 +49,74 @@ public abstract class Action implements Callable<JsonObject> {
         this.run = run;
     }
 
+    protected boolean isRelativePaths() {
+        return run != null && run.isRelativePaths();
+    }
+
+    protected boolean isIsolatedTables() {
+        return run != null && run.isIsolatedTables();
+    }
+
+    protected Path getStagingDir() {
+        return run != null ? run.getStagingDir() : null;
+    }
+
+    /** Resolves a base collection to its run-isolated name when isolatedtables=true. */
+    protected String resolveIsolatedCollection(String baseCollection) {
+        if (isIsolatedTables() && run != null && baseCollection != null) {
+            return ChainRun.isolatedCollection(baseCollection, run.getChainrunid());
+        }
+        return baseCollection;
+    }
+
+    /** Returns the predecessor job's isolated collection name, if it produced one. */
+    protected String preJobIsolatedCollection() {
+        JsonValue preResult = extractPreJobResult();
+        if (preResult instanceof JsonObject obj) {
+            String iso = obj.getString("isolatedCollection", null);
+            if (iso != null && !iso.isBlank()) {
+                return iso;
+            }
+        }
+        return null;
+    }
+
+    /** Returns the predecessor job's storage name, if it produced one. */
+    protected String preJobStorage() {
+        JsonValue preResult = extractPreJobResult();
+        if (preResult instanceof JsonObject obj) {
+            String st = obj.getString("storage", null);
+            if (st != null && !st.isBlank()) {
+                return st;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Resolves a relative path inside the current run's staging directory.
+     * Rejects absolute paths and path traversal outside the staging directory.
+     */
+    protected Path resolveStagedPath(String rawPath) throws IOException {
+        Path stagingDir = getStagingDir();
+        if (stagingDir == null) {
+            throw new IOException("Job has relativepaths=true, but no staging directory is available.");
+        }
+        if (rawPath == null || rawPath.isBlank()) {
+            throw new IOException("Relative path is empty.");
+        }
+        Path candidate = Path.of(rawPath);
+        if (candidate.isAbsolute() || rawPath.startsWith("/") || rawPath.startsWith("\\")) {
+            throw new IOException("Job has relativepaths=true, absolute path is not allowed: " + rawPath);
+        }
+        Path base = stagingDir.toAbsolutePath().normalize();
+        Path resolved = base.resolve(candidate).normalize();
+        if (!resolved.startsWith(base)) {
+            throw new IOException("Job has relativepaths=true, path escapes staging directory: " + rawPath);
+        }
+        return resolved;
+    }
+
     /**
      * Creates a description of params. Must follow the Common Configuration
      * Model (CCM). At least name, type, desciprtion and optional Attribute must
@@ -62,6 +133,70 @@ public abstract class Action implements Callable<JsonObject> {
      * @throws ActionConfigurationException
      */
     public abstract void setParams(JsonObject params) throws ActionConfigurationException;
+
+    /**
+     * Side effects of a job with these params, derived from the params whose
+     * description carries an "effect" (read, write, delete, mark, file, exec, send).
+     * A collection param takes its storage from the param named by "storageparam", default storage.
+     * category is read, reversible (isolated or undone when the job fails) or irreversible.
+     */
+    public JsonArray getEffects(JsonObject params) {
+        return getEffects(params, null);
+    }
+
+    /**
+     * Side effects of a job taking its isolation flags (isolatedtables, relativepaths) into account.
+     */
+    public JsonArray getEffects(JsonObject params, JsonObject job) {
+        JsonArrayBuilder effects = Json.createArrayBuilder();
+        if (params == null) {
+            return effects.build();
+        }
+        boolean isolatedTables = job != null && job.getBoolean("isolatedtables", false);
+        boolean relativePaths = job != null && job.getBoolean("relativepaths", false);
+        for (JsonObject param : getParamsDescription().getValuesAs(JsonObject.class)) {
+            String kind = param.getString("effect", null);
+            String name = param.getString("name");
+            if (kind == null || !params.containsKey(name)) {
+                continue;
+            }
+            String type = param.getString("type", null);
+            String category;
+            boolean isolated = false;
+            boolean breaking = false;
+            if ("read".equals(kind)) {
+                category = "read";
+            } else if ("collection".equals(type) && ("write".equals(kind) || "delete".equals(kind))) {
+                isolated = isolatedTables;
+                category = isolated ? "reversible" : "irreversible";
+                breaking = !isolated;
+            } else if ("file".equals(kind) || "exec".equals(kind)) {
+                isolated = relativePaths;
+                category = isolated ? "reversible" : "irreversible";
+                breaking = !isolated;
+            } else {
+                category = "irreversible";
+                breaking = true;
+            }
+            JsonObjectBuilder effect = Json.createObjectBuilder()
+                    .add("kind", kind)
+                    .add("category", category)
+                    .add("breaking", breaking)
+                    .add("param", name);
+            if (!"read".equals(kind)) {
+                effect.add("isolated", isolated);
+            }
+            if ("collection".equals(type)) {
+                effect.add("smartdataurl", params.getOrDefault("smartdataurl", JsonValue.NULL))
+                        .add("storage", params.getOrDefault(param.getString("storageparam", "storage"), Json.createValue("public")))
+                        .add("collection", params.get(name));
+            } else {
+                effect.add("value", params.get(name));
+            }
+            effects.add(effect);
+        }
+        return effects.build();
+    }
 
     /**
      * Executes the action and returns the result.

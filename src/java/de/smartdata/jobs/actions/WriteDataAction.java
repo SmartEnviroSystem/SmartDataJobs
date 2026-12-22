@@ -2,8 +2,8 @@ package de.smartdata.jobs.actions;
 
 import de.fhbielefeld.scl.rest.util.JSONFormatter;
 import de.smartdata.jobs.actions.networkactions.HttpClientProvider;
-import de.smart.dataaccessor.SmartDataAccessor;
-import de.smart.dataaccessor.SmartDataAccessorException;
+import de.smartdata.jobs.data.SmartDataAccessor;
+import de.smartdata.jobs.data.SmartDataAccessorException;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
 import jakarta.json.JsonArrayBuilder;
@@ -41,12 +41,14 @@ public class WriteDataAction extends AbstractNetworkAction {
     private JsonObject requestBody;
     private String preJobField;
     private String syncedField;
+    private boolean useIsolatedTable;
 
     @Override
     public JsonArray getParamsDescription() {
         return Json.createArrayBuilder()
                 .add(Json.createObjectBuilder()
                         .add("name", "url")
+                        .add("effect", "write")
                         .add("type", "url")
                         .add("description", "Target REST API URL (http/https).")
                         .add("optional", true))
@@ -57,6 +59,8 @@ public class WriteDataAction extends AbstractNetworkAction {
                         .add("optional", true))
                 .add(Json.createObjectBuilder()
                         .add("name", "collection")
+                        .add("effect", "write")
+                        .add("reversible", true)
                         .add("type", "collection")
                         .add("description", "Target collection (when useing Smartdata).")
                         .add("optional", true))
@@ -97,8 +101,14 @@ public class WriteDataAction extends AbstractNetworkAction {
                         .add("optional", true))
                 .add(Json.createObjectBuilder()
                         .add("name", "syncedField")
+                        .add("effect", "mark")
                         .add("type", "string")
                         .add("description", "Name of the field in the original datasets that should be set to true when dataset was succsessfully written.")
+                        .add("optional", true))
+                .add(Json.createObjectBuilder()
+                        .add("name", "useIsolatedTable")
+                        .add("type", "bool")
+                        .add("description", "If true, writes to the predecessor job's isolated table (from prejobinfo.result.isolatedCollection).")
                         .add("optional", true))
                 .build();
     }
@@ -137,9 +147,13 @@ public class WriteDataAction extends AbstractNetworkAction {
         if (params.containsKey("urlparams")) {
             urlParams = params.getString("urlparams");
         }
+        if (this.smartdataurl != null) {
+            this.urlParams = smartDataParams(params).toString();
+        }
 
         this.preJobField = params.getString("prejobfield", null);
         this.syncedField = params.getString("syncedField", null);
+        this.useIsolatedTable = params.getBoolean("useIsolatedTable", false);
     }
 
     @Override
@@ -176,8 +190,47 @@ public class WriteDataAction extends AbstractNetworkAction {
             // Handling for SmartData API
             SmartDataAccessor sda = new SmartDataAccessor(this.smartdataurl);
             try {
+                String storage = params != null ? params.getString("storage", null) : null;
+                String baseCollection = params != null ? params.getString("collection", null) : null;
+                String targetCollection;
+                boolean isolated = false;
+                if (this.useIsolatedTable) {
+                    targetCollection = preJobIsolatedCollection();
+                    if (targetCollection == null) {
+                        result.add("state", "failed");
+                        result.add("statemsg", "useIsolatedTable is enabled, but predecessor did not produce an isolated table.");
+                        return result.build();
+                    }
+                    if (storage == null) {
+                        storage = preJobStorage();
+                    }
+                    isolated = true;
+                } else {
+                    if (baseCollection == null || baseCollection.isBlank()) {
+                        result.add("state", "failed");
+                        result.add("statemsg", "No collection given within SmartData parameters.");
+                        return result.build();
+                    }
+                    if (isIsolatedTables()) {
+                        targetCollection = resolveIsolatedCollection(baseCollection);
+                        isolated = true;
+                    } else {
+                        targetCollection = baseCollection;
+                    }
+                }
+                if (storage == null || storage.isBlank()) {
+                    storage = "public";
+                }
+                if (isolated && !this.useIsolatedTable) {
+                    sda.ensureIsolatedTable(storage, baseCollection, targetCollection, effectivePayload);
+                }
+                result.add("storage", storage);
+                result.add("collection", targetCollection);
+                if (isolated) {
+                    result.add("isolatedCollection", targetCollection);
+                }
                 result.add("calledWithBody", effectivePayload);
-                sda.saveData(params, effectivePayload, result);
+                sda.saveData(storage, targetCollection, effectivePayload, result);
                 result.add("state", "finished");
             } catch (SmartDataAccessorException ex) {
                 result.add("state", "failed");
