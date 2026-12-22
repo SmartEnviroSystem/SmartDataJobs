@@ -19,6 +19,18 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class RunRecord {
 
+    /** Keep the source order local to this path, even when a pipeline branches. */
+    public record MatchingSources(String sourceA, String sourceB) {}
+    private MatchingSources matchingSources;
+
+    public MatchingSources getMatchingSources() {
+        return matchingSources;
+    }
+
+    public void setMatchingSources(MatchingSources sources) {
+        this.matchingSources = sources;
+    }
+
     private final ChainRun chainRun;
     private final UUID runid;
     private final long jobid;

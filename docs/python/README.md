@@ -30,7 +30,7 @@ Für die endgültige Ausgabe konfiguriere genau einen `WriteData`-Job am Ende. V
 }
 ```
 
-In `datajobs_params` hat `smartdataurl` den Typ `url` und `storage` den Typ `string`. Ohne Storage gilt `public`. **Lass `collection` auch in `urlparams` weg**, um eine neue Tabelle pro Lauf anzulegen. Eine explizite Collection wählt den bisherigen Schreibweg in eine bestehende Tabelle. Widersprüchliche Zielangaben führen zu einem Konfigurationsfehler.
+In `datajobs_params` hat `smartdataurl` den Typ `url` und `storage` den Typ `string`. Ohne Storage gilt `public`. **Lass `collection` auch in `urlparams` weg**, um eine neue Tabelle pro Lauf anzulegen. Eine explizite Collection ohne `write_mode` und `format` wählt den bisherigen Schreibweg in eine bestehende Tabelle. Für eine [SWAC-Ergebnistabelle](../swac-result-target.md) verwende `collection` mit `write_mode=append` oder `write_mode=create`. Widersprüchliche Zielangaben führen zu einem Konfigurationsfehler.
 
 Der automatische Schreibschritt übernimmt `records` aus dem direkten Vorgänger. Fehlt dieses Feld, lädt er die IDs aus `outputRef` über die SmartData-API. Mit `prejobfield` kannst du ein anderes Ergebnisfeld auswählen. Der Schritt benötigt eine lokale PostgreSQL-Verbindung mit CREATE-Recht im Zielschema. Der bereinigte Pipelinename wird auf 30 Zeichen begrenzt und mit der vollständigen Lauf-UUID ohne Bindestriche ergänzt. Beispiel für den Logeintrag:
 

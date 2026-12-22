@@ -2,6 +2,7 @@ package de.smartdata.jobs.threads;
 
 import de.smartdata.jobs.actions.*;
 import de.smartdata.jobs.data.ChainRun;
+import de.smartdata.jobs.data.ConsolidationMigration;
 import de.smartdata.jobs.data.JobTransaction;
 import de.smartdata.jobs.data.SmartDataAccessor;
 import de.smartdata.jobs.data.SmartDataAccessorException;
@@ -205,6 +206,15 @@ public class JobRunner {
             // Jobs array for output (because fetched one is not modifyable)
             JsonArrayBuilder jobinfos = Json.createArrayBuilder();
             for (JsonObject job : jobs.getValuesAs(JsonObject.class)) {
+                if (ConsolidationMigration.required(job)) {
+                    try {
+                        job = ConsolidationMigration.migrate(acc, storage, collection, job);
+                    } catch (SmartDataAccessorException ex) {
+                        Logger.log(ex.getMessage());
+                        jobinfos.add(Json.createObjectBuilder(job).add("state", "failed").add("statemsg", ex.getMessage()));
+                        continue;
+                    }
+                }
                 // A pipeline timer owns execution of its start job.
                 if (!job.getBoolean("active", false) || pipelineStarts.contains(job.getJsonNumber("id").longValue())) {
                     continue;
@@ -333,28 +343,45 @@ public class JobRunner {
         }
     }
 
-    private JsonObject scheduleJob(String smartdataurl, String collection, String storage, JsonObject job, SmartDataAccessor acc, JsonObject preJobInfo, RunRecord runRecord, JobMode mode) {
-        Logger.log("executeJob(" + job.getInt("id") + ")");
+    private JsonObject scheduleJob(String smartdataurl, String collection, String storage, JsonObject configured, SmartDataAccessor acc, JsonObject preJobInfo, RunRecord runRecord, JobMode mode) {
+        Logger.log("executeJob(" + configured.getInt("id") + ")");
 
         // Create Json for returning info about executed (onc time execution) or sheduled (recurring execution) job
-        JsonObjectBuilder returnJson = Json.createObjectBuilder(job);
-        Long jobid = job.getJsonNumber("id").longValue();
+        JsonObjectBuilder returnJson = Json.createObjectBuilder(configured);
+        Long jobid = configured.getJsonNumber("id").longValue();
 
         try {
-            if (mode != JobMode.ONCE && !job.getBoolean("active", false)) {
+            if (mode != JobMode.ONCE && !configured.getBoolean("active", false)) {
                 returnJson.add("state", "skipped");
-                returnJson.add("statemsg", "Job >" + job.getString("name") + "< is currently inactive.");
+                returnJson.add("statemsg", "Job >" + configured.getString("name") + "< is currently inactive.");
                 runRecord.setRunstate("skipped");
                 saveResultLog(smartdataurl, collection, storage, returnJson.build(), runRecord, false, false);
                 return returnJson.build();
             }
 
-            boolean stoppable = mode != JobMode.PIPELINE || job.getBoolean("stoppable", true);
+            boolean stoppable = mode != JobMode.PIPELINE || configured.getBoolean("stoppable", true);
             synchronized (pipelineLock) {
                 if (runRecord.getChainRun().stopBeforeJob(stoppable)) {
                     runRecord.setRunstate("stopped");
                     return returnJson.add("state", "stopped").build();
                 }
+            }
+
+            // Manual starts can precede startAll. Recheck under the row lock.
+            final JsonObject job;
+            if (ConsolidationMigration.required(configured)) {
+                try {
+                    job = ConsolidationMigration.migrate(acc, storage, collection, configured);
+                    returnJson.add("action", "ReadData");
+                } catch (SmartDataAccessorException ex) {
+                    runRecord.setRunstate("failed");
+                    runRecord.setErrorclass("misconfigured");
+                    JsonObject failed = returnJson.add("state", "failed").add("statemsg", ex.getMessage()).build();
+                    saveResultLog(smartdataurl, collection, storage, failed, runRecord, true, false);
+                    return failed;
+                }
+            } else {
+                job = configured;
             }
 
             // Get jobs action
@@ -1425,13 +1452,6 @@ public class JobRunner {
                 break;
             case "ReadData":
                 jobsaction = new ReadDataAction();
-                break;
-            case TemporalConsolidationAction.NAME:
-            case "TemporalConsolidationAction":
-                jobsaction = new TemporalConsolidationAction();
-                break;
-            case TimestampMatchingAction.NAME:
-                jobsaction = new TimestampMatchingAction();
                 break;
             case "WriteData":
                 jobsaction = new WriteDataAction();

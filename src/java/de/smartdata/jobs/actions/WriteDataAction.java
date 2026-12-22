@@ -35,6 +35,7 @@ public class WriteDataAction extends AbstractNetworkAction {
     private String url;
     private String smartdataurl;
     private SmartDataTable target;
+    private String writeMode;
     private String requestMethod = "POST";
     private String username;
     private String userpwd;
@@ -58,7 +59,17 @@ public class WriteDataAction extends AbstractNetworkAction {
                 .add(Json.createObjectBuilder()
                         .add("name", "collection")
                         .add("type", "collection")
-                        .add("description", "Leave unset for a new table per pipeline run. A fixed collection must differ from pipeline sources.")
+                        .add("description", "Target table. Required with write_mode. Omit both for a new flat table per pipeline run.")
+                        .add("optional", true))
+                .add(Json.createObjectBuilder()
+                        .add("name", "write_mode")
+                        .add("type", "string")
+                        .add("description", "SWAC result table in smartmonitoring: append to an existing table or create a new named table.")
+                        .add("optional", true))
+                .add(Json.createObjectBuilder()
+                        .add("name", "format")
+                        .add("type", "string")
+                        .add("description", "SWAC target format. Only table is supported.")
                         .add("optional", true))
                 .add(Json.createObjectBuilder()
                         .add("name", "storage")
@@ -111,6 +122,20 @@ public class WriteDataAction extends AbstractNetworkAction {
             throw new ActionConfigurationException("Parameter >url< is missing.");
         }
 
+        this.writeMode = params.getString("write_mode", null);
+        if (writeMode == null && params.containsKey("format")) {
+            throw new ActionConfigurationException("Für das SWAC-Zielformat fehlt der Parameter write_mode.");
+        }
+        if (writeMode != null) {
+            if (!"append".equals(writeMode) && !"create".equals(writeMode)) {
+                throw new ActionConfigurationException("Schreibmodus muss append oder create sein.");
+            }
+            if (smartdataurl == null || smartdataurl.isBlank() || url != null
+                    || !"table".equals(params.getString("format", "table"))) {
+                throw new ActionConfigurationException("Das Pipeline-Ziel erfordert smartdataurl und das Format table.");
+            }
+        }
+
         this.requestMethod = params.getString("requestmethod", "POST").toUpperCase();
         if (!this.requestMethod.equals("POST") && !this.requestMethod.equals("PUT")) {
             throw new ActionConfigurationException("Only POST or PUT methods are allowed for WriteDataAction.");
@@ -147,9 +172,13 @@ public class WriteDataAction extends AbstractNetworkAction {
                     throw new ActionConfigurationException("Invalid SmartData urlparams.");
                 }
             }
-            String storage = targetParameter(params, legacy, "storage", "public");
+            String storage = targetParameter(params, legacy, "storage", writeMode == null ? "public" : "smartmonitoring");
             String collection = params.containsKey("collection") || legacy.containsKey("collection")
                     ? resolveCollection(targetParameter(params, legacy, "collection", null)) : null;
+            if (writeMode != null && (!"smartmonitoring".equals(storage) || collection == null
+                    || !collection.matches("[A-Za-z_][A-Za-z0-9_]{0,62}"))) {
+                throw new ActionConfigurationException("Bitte eine gültige Zieltabelle in smartmonitoring wählen.");
+            }
             target = new SmartDataTable(storage, collection);
         }
 
@@ -182,17 +211,19 @@ public class WriteDataAction extends AbstractNetworkAction {
 
     private JsonObject writePipelineResult(JsonObjectBuilder result) {
         if (!inPipeline()) {
-            return result.add("state", "failed").add("statemsg", "Missing SmartData target collection.").build();
+            return result.add("state", "failed").add("statemsg", "Dieses Ausgabeziel erfordert einen Pipeline-Lauf.").build();
         }
         if (!(extractPreJobResult() instanceof JsonObject previous)
                 || !"finished".equals(previous.getString("state", "finished")) || previous.containsKey("error")) {
             return result.add("state", "failed").add("statemsg", "Expected a successful pipeline predecessor.").build();
         }
         String storage = target.storage();
-        String collection = getRun().getChainRun().resultCollection();
-        SmartDataTable resultTable = new SmartDataTable(storage, collection);
-        if (isSource(resultTable)) {
-            return sourceConflict(result, resultTable);
+        String collection = writeMode == null ? getRun().getChainRun().resultCollection() : target.collection();
+        if (writeMode == null) {
+            SmartDataTable generated = new SmartDataTable(storage, collection);
+            if (isSource(generated)) {
+                return sourceConflict(result, generated);
+            }
         }
         SmartDataAccessor accessor = new SmartDataAccessor(smartdataurl);
         try {
@@ -208,7 +239,14 @@ public class WriteDataAction extends AbstractNetworkAction {
             } else {
                 throw new SmartDataAccessorException("Expected result records or a Python outputRef.");
             }
-            accessor.createPipelineResult(storage, collection, rows);
+            if (writeMode == null) {
+                accessor.createPipelineResult(storage, collection, rows);
+            } else {
+                String rule = previous.getString("filter_rule", "");
+                accessor.writeSwacResult(collection, rows, "create".equals(writeMode),
+                        getRun().getChainrunid(), getRun().getMatchingSources(), rule);
+                result.add("write_mode", writeMode);
+            }
             return result.add("state", "finished").add("storage", storage).add("collection", collection)
                     .add("chainrunid", getRun().getChainrunid().toString()).add("rowCount", rows.size()).build();
         } catch (SmartDataAccessorException ex) {
@@ -221,12 +259,11 @@ public class WriteDataAction extends AbstractNetworkAction {
         long callStart = System.currentTimeMillis();
         JsonObjectBuilder result = Json.createObjectBuilder();
 
-        if (smartdataurl != null && target.collection() == null) {
-            return writePipelineResult(result);
-        }
-
-        if (smartdataurl != null && isSource(target)) {
+        if (smartdataurl != null && target.collection() != null && isSource(target)) {
             return sourceConflict(result, target);
+        }
+        if (writeMode != null || (smartdataurl != null && target.collection() == null)) {
+            return writePipelineResult(result);
         }
 
         // Create combined JsonValue from previous result (if exists) and configured request body

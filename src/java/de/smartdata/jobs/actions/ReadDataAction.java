@@ -3,6 +3,9 @@ package de.smartdata.jobs.actions;
 import de.fhbielefeld.scl.rest.util.JSONFormatter;
 import de.smartdata.jobs.actions.networkactions.HttpClientProvider;
 import de.smartdata.jobs.data.SmartDataAccessor;
+import de.smartdata.jobs.data.RunRecord.MatchingSources;
+import de.smartdata.jobs.config.Configuration;
+import java.net.http.HttpClient;
 import de.smartdata.jobs.data.SmartDataAccessorException;
 import jakarta.json.Json;
 import jakarta.json.JsonArray;
@@ -29,6 +32,9 @@ import java.time.Duration;
  */
 public class ReadDataAction extends AbstractNetworkAction {
 
+    private static final HttpClient LYSER_CLIENT = HttpClient.newBuilder()
+            .connectTimeout(Duration.ofSeconds(5)).build();
+    private String lyserAuthorization;
     private String smartdataurl;
     private String url;
     private String requestMethod = "GET";
@@ -104,6 +110,16 @@ public class ReadDataAction extends AbstractNetworkAction {
     @Override
     public void setParams(JsonObject params) throws ActionConfigurationException {
         this.url = params.getString("url", null);
+        lyserAuthorization = null;
+        if ("/SmartDataLyser/smartdatalyser/aggregation/timestampmatching".equals(url)
+                || "/SmartDataLyser/smartdatalyser/aggregation/temporalcluster".equals(url)) {
+            Configuration config = new Configuration();
+            String base = config.getProperty("consolidation.lyserurl");
+            if (base == null) base = "http://localhost:8080/SmartDataLyser";
+            url = base.replaceFirst("/+$", "") + url.substring("/SmartDataLyser".length());
+            // Only the configured server may receive the service credential. Never persist it in job parameters.
+            lyserAuthorization = config.getProperty("consolidation.authorization");
+        }
         this.smartdataurl = params.getString("smartdataurl", null);
         if (this.url == null && this.smartdataurl == null) {
             throw new ActionConfigurationException("Parameter >url< is missing.");
@@ -152,14 +168,26 @@ public class ReadDataAction extends AbstractNetworkAction {
         // Create combined JsonValue from previous result (if exists) and configured request body (only at POST oder PUT)
         JsonValue effectivePayload = null;
         boolean sendPayload = this.requestMethod.equalsIgnoreCase("POST") || this.requestMethod.equalsIgnoreCase("PUT");
+        boolean lyser = smartdataurl == null && sendPayload && url.split("[?#]", 2)[0]
+                .matches("(?i).*/smartdatalyser/aggregation/(temporalcluster|timestampmatching)/?");
         if (sendPayload) {
-            effectivePayload = getEffectivePayload(preJobField, requestBody);
-            if (inPipeline() && smartdataurl == null && effectivePayload instanceof JsonObject body
-                    && url.split("[?#]", 2)[0].matches("(?i).*/smartdatalyser/aggregation/temporalcluster/?")) {
-                // Lyser otherwise updates every input row before returning the aggregates.
-                for (JsonObject source : body.getJsonArray("datasources").getValuesAs(JsonObject.class)) {
+            effectivePayload = lyser && requestBody != null ? requestBody : getEffectivePayload(preJobField, requestBody);
+            if (inPipeline() && lyser) {
+                if (!(effectivePayload instanceof JsonObject body) || !(body.get("datasources") instanceof JsonArray sources)
+                        || sources.isEmpty()) {
+                    return result.add("state", "failed").add("statemsg", "SmartDataLyser benötigt Datenquellen.").build();
+                }
+                for (JsonValue item : sources) {
+                    if (!(item instanceof JsonObject source) || source.getString("collection", "").isBlank()) {
+                        return result.add("state", "failed").add("statemsg", "Ungültige Lyser-Quelle.").build();
+                    }
                     registerSource(SmartDataTable.from(source));
                 }
+                if (sources.size() == 2) {
+                    getRun().setMatchingSources(new MatchingSources(sources.getJsonObject(0).getString("collection"),
+                            sources.getJsonObject(1).getString("collection")));
+                }
+                // A pipeline must never mark source rows as processed.
                 if (body.containsKey("processed_attr")) {
                     effectivePayload = Json.createObjectBuilder(body).remove("processed_attr").build();
                 }
@@ -233,13 +261,16 @@ public class ReadDataAction extends AbstractNetworkAction {
                     String credentials = username + ":" + userpwd;
                     String encoded = Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
                     builder.header("Authorization", "Basic " + encoded);
+                } else if (lyser && lyserAuthorization != null && !lyserAuthorization.isBlank()) {
+                    builder.header("Authorization", lyserAuthorization);
                 }
 
                 HttpRequest request = builder.build();
 
                 // Gemeinsamen Client verwenden
                 long requestStart = System.currentTimeMillis();
-                HttpResponse<String> response = HttpClientProvider.getClient().send(request, HttpResponse.BodyHandlers.ofString());
+                HttpClient client = lyser ? LYSER_CLIENT : HttpClientProvider.getClient();
+                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
                 long requestEnd = System.currentTimeMillis();
                 result.add("http_request_time_ms", requestEnd - requestStart);
                 int status = response.statusCode();
@@ -255,7 +286,22 @@ public class ReadDataAction extends AbstractNetworkAction {
                     result.add("response", parsed);
                 }
 
-                if (status == 204 || status == 304) {
+                if (lyser) {
+                    JsonObject payload = parsed instanceof JsonObject object ? object : JsonValue.EMPTY_JSON_OBJECT;
+                    if (status < 200 || status >= 300 || payload.containsKey("error")
+                            || !"finished".equals(payload.getString("state", "finished"))
+                            || (payload.get("errors") instanceof JsonArray errors && !errors.isEmpty())
+                            || !(payload.get("records") instanceof JsonArray rows)) {
+                        String message = payload.getString("message", payload.containsKey("errors")
+                                ? payload.get("errors").toString() : "SmartDataLyser liefert keine gültigen Ergebniszeilen (HTTP " + status + ").");
+                        return result.add("state", "failed").add("statemsg", message).build();
+                    }
+                    result.add("state", "finished").add("recordCount", rows.size()).add("rowCount", rows.size());
+                    if (effectivePayload instanceof JsonObject sent && sent.get("result_filter") instanceof JsonObject filter
+                            && filter.get("rules") instanceof JsonArray rules && !rules.isEmpty()) {
+                        result.add("filter_rule", filter.toString());
+                    }
+                } else if (status == 204 || status == 304) {
                     result.add("state", "nothing todo");
                 } else if (status >= 200 && status < 400) {
                     result.add("state", "finished");

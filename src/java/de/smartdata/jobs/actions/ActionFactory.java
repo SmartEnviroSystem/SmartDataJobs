@@ -25,8 +25,6 @@ public class ActionFactory {
                 registry.put(clazz.getSimpleName().replace("Action", ""), clazz);
             }
         }
-        registry.put(TemporalConsolidationAction.class.getSimpleName(), TemporalConsolidationAction.class);
-        registry.put(TimestampMatchingAction.NAME, TimestampMatchingAction.class);
         registry.put(PythonAction.NAME, PythonAction.class);
         registry.put("PythonScript", PythonAction.class);
     }

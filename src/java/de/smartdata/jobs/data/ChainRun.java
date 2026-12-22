@@ -112,6 +112,7 @@ public class ChainRun {
     public RunRecord newRun(RunRecord parent, long jobid) {
         RunRecord run = add(UUID.randomUUID(), jobid);
         run.setParentrunid(parent.getRunid());
+        run.setMatchingSources(parent.getMatchingSources());
         run.setStep(parent.getStep() + 1);
         return run;
     }
