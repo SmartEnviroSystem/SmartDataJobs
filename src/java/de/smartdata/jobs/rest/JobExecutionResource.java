@@ -3,6 +3,7 @@ package de.smartdata.jobs.rest;
 import de.fhbielefeld.scl.rest.util.ResponseObjectBuilder;
 import de.fhbielefeld.smartuser.annotations.SmartUserAuth;
 import de.smartdata.jobs.actions.ActionDocumentation;
+import de.smartdata.jobs.data.DatajobsKeyMigration;
 import de.smartdata.jobs.threads.JobRunner;
 import de.smartdata.jobs.threads.JobRunnerException;
 import de.smart.dataaccessor.SmartDataAccessor;
@@ -179,6 +180,63 @@ public class JobExecutionResource {
 
     private static Response migrationError(Response.Status status, String message) {
         return Response.status(status).entity(Json.createObjectBuilder().add("error", message).build()).build();
+    }
+
+    @GET
+    @Path("/datajobsKey")
+    @SmartUserAuth
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response previewDatajobsKey(@QueryParam("target") String target) {
+        return referenceKey(DatajobsKeyMigration.JOBS, target, null);
+    }
+
+    @POST
+    @Path("/datajobsKey")
+    @SmartUserAuth
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response applyDatajobsKey(@QueryParam("target") String target, JsonObject plan) {
+        if (plan == null) {
+            return migrationError(Response.Status.BAD_REQUEST, "Bitte zuerst die Vorschau laden.");
+        }
+        return referenceKey(DatajobsKeyMigration.JOBS, target, plan);
+    }
+
+    @GET
+    @Path("/observedObjectKey")
+    @SmartUserAuth
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response previewObservedObjectKey(@QueryParam("target") String target) {
+        return referenceKey(DatajobsKeyMigration.OBJECTS, target, null);
+    }
+
+    @POST
+    @Path("/observedObjectKey")
+    @SmartUserAuth
+    @Consumes(MediaType.APPLICATION_JSON)
+    @Produces(MediaType.APPLICATION_JSON)
+    public Response applyObservedObjectKey(@QueryParam("target") String target, JsonObject plan) {
+        if (plan == null) {
+            return migrationError(Response.Status.BAD_REQUEST, "Bitte zuerst die Vorschau laden.");
+        }
+        return referenceKey(DatajobsKeyMigration.OBJECTS, target, plan);
+    }
+
+    private Response referenceKey(DatajobsKeyMigration migration, String target, JsonObject plan) {
+        if (target == null || !target.matches("SmartData[A-Za-z0-9_-]*")) {
+            return migrationError(Response.Status.BAD_REQUEST, "Ungültiges SmartData-Ziel.");
+        }
+        try {
+            return Response.ok(migration.run(target, plan))
+                    .header("Cache-Control", "no-store").build();
+        } catch (IllegalStateException ex) {
+            return migrationError(Response.Status.CONFLICT, ex.getMessage());
+        } catch (java.sql.SQLException ex) {
+            if ("55P03".equals(ex.getSQLState())) {
+                return migrationError(Response.Status.CONFLICT, "Die Tabelle wird verwendet. Bitte später erneut prüfen.");
+            }
+            return migrationError(Response.Status.INTERNAL_SERVER_ERROR, ex.getMessage());
+        }
     }
 
     @GET

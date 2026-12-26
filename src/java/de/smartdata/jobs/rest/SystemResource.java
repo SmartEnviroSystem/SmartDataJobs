@@ -357,13 +357,7 @@ public class SystemResource {
     @Produces(MediaType.APPLICATION_JSON)
     public Response getApps() {
         try {
-            String mgmtUrl = "https://localhost:4848/management/domain/applications/application";
-
-            // Konfiguration einmal laden
-            de.smart.config.Configuration conf = new de.smart.config.Configuration();
-            String adminUser = conf.getProperty("payara_admin_user");
-            String adminPwd = conf.getProperty("payara_admin_pwd");
-            JsonObject mgmtJson = tryFetchJsonWithAuth(mgmtUrl, adminUser, adminPwd);
+            JsonObject mgmtJson = fetchApplications();
             if (mgmtJson != null) {
                 return Response.ok(processManagementJson(mgmtJson).toString()).build();
             }
@@ -390,12 +384,26 @@ public class SystemResource {
         }
     }
 
+    private JsonObject fetchApplications() {
+        String endpoint = "://localhost:4848/management/domain/applications/application";
+        // Local Payara uses HTTP. Only send admin credentials over HTTPS.
+        JsonObject applications = tryFetchJsonWithAuth("http" + endpoint, null, null);
+        if (applications != null) {
+            return applications;
+        }
+        de.smart.config.Configuration conf = new de.smart.config.Configuration();
+        return tryFetchJsonWithAuth("https" + endpoint,
+                conf.getProperty("payara_admin_user"), conf.getProperty("payara_admin_pwd"));
+    }
+
     private JsonObject tryFetchJsonWithAuth(String url, String user, String pass) {
         try {
             HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
             conn.setRequestMethod("GET");
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(3000);
+
+            conn.setInstanceFollowRedirects(false);
 
             // Pflicht-Header für Payara/GlassFish Management API
             conn.setRequestProperty("X-Requested-By", "GlassFish REST HTML interface");
@@ -408,7 +416,7 @@ public class SystemResource {
                 conn.setRequestProperty("Authorization", "Basic " + basicAuth);
             }
 
-            if (conn.getResponseCode() >= 400) {
+            if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
                 return null;
             }
 

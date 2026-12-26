@@ -14,6 +14,7 @@
 
         <script src="../../js/admin/setup.js"></script>
         <script src="../../js/admin/pipeline-migration.js"></script>
+        <script src="../../js/admin/datajobs-key.js"></script>
         <script src="../../js/admin/object-links.js"></script>
     </head>
 
@@ -31,6 +32,18 @@
                 <div id="select_target" swa="Select FROM ../../{{api_name_lc}}/system/apps WHERE filter=type,eq,SmartData"></div>
                 <div id="adm_schema_updates" aria-live="polite"></div>
                 <div id="adm_presets" hidden data-swa="PresetManager FROM ../../data/admin/presets/base.json"></div>
+                <section id="adm_datajobs_key" class="uk-margin" hidden>
+                    <h2 class="uk-h4">Primärschlüssel für datajobs prüfen</h2>
+                    <p>Wenn die Installation wegen eines fehlenden Unique-Constraints auf datajobs scheitert, prüfe hier die Spalte id.</p>
+                    <button type="button" class="uk-button uk-button-default uk-button-small" data-preview>Vorschau laden</button>
+                    <div class="uk-margin-small-top" data-result aria-live="polite"></div>
+                </section>
+                <section id="adm_observedobject_key" class="uk-margin" hidden>
+                    <h2 class="uk-h4">Primärschlüssel für tbl_observedobject prüfen</h2>
+                    <p>Die Verknüpfungstabelle datajobs_join_oo benötigt eindeutige Objekt-IDs.</p>
+                    <button type="button" class="uk-button uk-button-default uk-button-small" data-preview>Vorschau laden</button>
+                    <div class="uk-margin-small-top" data-result aria-live="polite"></div>
+                </section>
                 <section id="adm_pipeline_migration" class="uk-margin" hidden>
                     <h2 class="uk-h4">Alte Jobketten zu Pipelines migrieren</h2>
                     <button type="button" class="uk-button uk-button-default uk-button-small" data-preview>Vorschau laden</button>
